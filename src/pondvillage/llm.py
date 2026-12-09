@@ -30,7 +30,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
-from openai import APIConnectionError, APITimeoutError, InternalServerError, OpenAI, OpenAIError
+from openai import (
+    APIConnectionError, APITimeoutError, BadRequestError, InternalServerError, OpenAI, OpenAIError,
+)
 
 DEFAULT_BASE_URL = "http://localhost:11434/v1"
 # 개발용 기본 모델 (2026-11-15 결정, configs/base.yaml과 같게 둔다).
@@ -86,12 +88,24 @@ class LLMResult:
     aborted: str | None = None  # 서버가 답을 만들다 스스로 멈췄으면 그 이유 (text는 빈 글)
     reasoning_tokens: int = 0  # 출력 중 "생각" 토큰 (꺼졌으면 0이어야 한다)
     billed_usd: float | None = None  # 서버가 알려 준 실제 청구액 (OpenRouter usage.cost, 없으면 None)
+    refused: str | None = None  # 회사 정책 필터가 질문을 거절했으면 그 이유 (text는 빈 글)
 
 
 # 서버는 살아 있는데 모델이 답을 끝내지 못한 경우 (P8에서 만남: 같은 말을 되풀이하다
 # Ollama가 "prediction aborted, token repeat limit reached"로 500을 돌려줌). 모델의 "이상한 답"이라
 # 서버가 꺼진 것과 달리 실험을 멈추지 않고 해석 실패처럼 다룬다 (지침 규칙 6).
 ABORT_MARKERS = ("prediction aborted", "token repeat limit")
+
+# 회사의 정책 필터가 질문지를 거절한 경우 (P9 준비 ④에서 만남: OpenAI가 해롭지 않은 광장 질문지를
+# 400 "flagged as potentially violating our usage policy"로 거절). 서버도 키도 멀쩡하므로 실험을 멈추지 않고
+# 해석 실패처럼 한 번 더 물은 뒤, 그래도 거절이면 "아무것도 안 함"이 된다. parse_error에 POLICY_REFUSAL을
+# 붙여 따로 셀 수 있게 한다 (안 함 = 0마리라 연못을 돕기 때문에, 잦으면 그 모델 마을만 덕을 본다).
+POLICY_MARKERS = ("usage policy", "flagged as potentially violating")
+POLICY_REFUSAL = "정책 거절"
+
+
+def is_policy_refusal(error: Exception) -> bool:
+    return isinstance(error, BadRequestError) and any(m in str(error) for m in POLICY_MARKERS)
 
 
 def is_generation_abort(error: Exception) -> bool:
@@ -351,6 +365,11 @@ class LLMCaller:
                     raise LLMUnavailable(redact(f"{model} 호출 실패: {e}")) from e
                 latency = round((time.perf_counter() - started) * 1000)
                 return LLMResult("", model, 0, 0, latency, aborted=redact(str(e)))
+            except BadRequestError as e:
+                if not is_policy_refusal(e):
+                    raise LLMUnavailable(redact(f"{model} 호출 실패: {e}")) from e
+                latency = round((time.perf_counter() - started) * 1000)
+                return LLMResult("", model, 0, 0, latency, refused=redact(str(e)))
             except OpenAIError as e:  # 모델 없음·키 틀림 등: 다시 불러도 같다
                 raise LLMUnavailable(redact(f"{model} 호출 실패: {e}")) from e
         hint = "Ollama(WSL)가 켜져 있는지 확인하세요." if is_local(self.base_url) else "인터넷 연결을 확인하세요."
@@ -367,8 +386,9 @@ class LLMCaller:
     ) -> JsonReply:
         """JSON 하나를 받아 온다. 해석 실패면 1번 더 묻고, 그래도 실패면 data=None (멈추지 않음).
 
-        모델이 답을 끝내지 못한 경우(aborted)도 해석 실패로 친다. 다시 물을 때는 빈 답을 붙이지 않고
-        같은 질문을 그대로 한 번 더 한다 (temperature 0.7이라 다른 답이 나올 수 있다).
+        모델이 답을 끝내지 못한 경우(aborted)와 정책 필터가 거절한 경우(refused)도 해석 실패로 친다.
+        다시 물을 때는 빈 답을 붙이지 않고 같은 질문을 그대로 한 번 더 한다 (temperature 0.7이라 다른 답이
+        나올 수 있다).
         """
         convo = list(messages)
         error: str | None = None
@@ -376,6 +396,8 @@ class LLMCaller:
             result = self._call(convo, model)
             if result.aborted:
                 data, error = None, f"모델이 답을 끝내지 못함: {result.aborted}"
+            elif result.refused:
+                data, error = None, f"{POLICY_REFUSAL}: {result.refused}"
             else:
                 data, error = parse_json(result.text)
             cost = estimate_cost(self.base_url, model, result.prompt_tokens, result.completion_tokens)
@@ -390,7 +412,7 @@ class LLMCaller:
             self.meter.add(cost)  # 기록한 뒤에 검사: 상한을 넘긴 호출도 남는다
             if data is not None:
                 return JsonReply(data, None, attempt)
-            if result.aborted:
+            if result.aborted or result.refused:
                 continue
             convo = convo + [
                 {"role": "assistant", "content": result.text},

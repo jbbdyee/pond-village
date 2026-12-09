@@ -8,7 +8,9 @@
   uv run python scripts/try_paid_models.py --paid        # 유료: 실제 호출 (이 프로그램 상한 0.30 USD)
 
 보는 것: 첫 답 JSON 통과 · 다시 묻기 포함 통과 · 규칙 검사 통과(actions/memory 검사 그대로) · 한국어 답 ·
-생각 토큰(꺼졌으면 0) · 평균 지연 · 가격표로 센 비용과 서버가 알려 준 청구액.
+생각 토큰(꺼졌으면 0) · 평균 지연 · 가격표로 센 비용과 서버가 알려 준 청구액 · 정책 거절 수.
+질문마다 벽시계 시각과 "앞 질문이 끝나고 이 질문을 시작하기까지 걸린 시간(사이)"을 남긴다
+(P9 준비 ④에서 호출은 2~5초인데 전체가 3시간 걸려, 어디서 시간이 새는지 보려고).
 결과: 콘솔 표 + runs/paid_trial_<시각>.json (git 제외). 키는 llm.py가 .env에서 읽고, 여기서는 만지지 않는다.
 LLM 호출은 llm.LLMCaller만 쓴다 (지침 규칙 2).
 """
@@ -116,12 +118,14 @@ def run_paid(models: list[str], prompts: list[dict], cap: float, config) -> dict
     )
     results: dict[str, dict] = {}
     stopped = None
+    last_end = time.time()
     for model in models:
         rows = []
         error = None
         print(f"\n▶ {model}", flush=True)
         for i, p in enumerate(prompts, 1):
             start = len(records)
+            t_start = time.time()
             try:
                 reply = caller.ask_json(p["messages"], model=model, agent_id=p["agent_id"], phase=p["phase"])
             except llm.LLMUnavailable as e:
@@ -132,8 +136,14 @@ def run_paid(models: list[str], prompts: list[dict], cap: float, config) -> dict
                 stopped = str(e)
                 print(f"  [상한] {stopped}", flush=True)
                 break
+            t_end = time.time()
             calls = records[start:]
+            refused = sum(1 for c in calls if c.parse_error and c.parse_error.startswith(llm.POLICY_REFUSAL))
+            gap = t_start - last_end
+            last_end = t_end
             rows.append({
+                "t_start": round(t_start, 3), "t_end": round(t_end, 3),
+                "gap_s": round(gap, 3), "ask_s": round(t_end - t_start, 3), "refused_calls": refused,
                 "source": p["source"], "phase": p["phase"],
                 "first_ok": reply.data is not None and reply.calls == 1,
                 "final_ok": reply.data is not None,
@@ -143,7 +153,11 @@ def run_paid(models: list[str], prompts: list[dict], cap: float, config) -> dict
                     {k: v for k, v in asdict(c).items() if k not in ("prompt", "model", "day")} for c in calls
                 ],
             })
-            print(f"  {i:2d}/{len(prompts)} {p['phase']:5s} {'OK' if reply.data is not None else '실패'}", flush=True)
+            status = "OK" if reply.data is not None else ("거절" if refused else "실패")
+            print(
+                f"  {time.strftime('%H:%M:%S', time.localtime(t_end))} {i:2d}/{len(prompts)} {p['phase']:5s} {status}"
+                f"  묻기 {t_end - t_start:4.1f}s · 사이 {gap:4.1f}s", flush=True,
+            )
         results[model] = {"error": error, "rows": rows}
         if stopped:
             break
@@ -155,7 +169,7 @@ def summarize(model: str, info: dict) -> list[str]:
     n = len(rows)
     calls = [c for r in rows for c in r["calls"]]
     if not n:
-        return [model, "0", "-", "-", "-", "-", "-", "-", "-", "-"]
+        return [model, "0", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-"]
     est = sum(c["cost_usd"] for c in calls)
     billed = [c["billed_usd"] for c in calls if c["billed_usd"] is not None]
     billed_txt = f"{sum(billed):.4f}" if len(billed) == len(calls) else (f"{sum(billed):.4f}*" if billed else "모름")
@@ -169,6 +183,8 @@ def summarize(model: str, info: dict) -> list[str]:
         str(sum(c["reasoning_tokens"] for c in calls)),
         f"{sum(c['latency_ms'] for c in calls) / len(calls) / 1000:.1f}s",
         f"{est:.4f}", billed_txt,
+        f"{sum(r['refused_calls'] > 0 for r in rows)}/{n}",
+        f"{max(r['gap_s'] for r in rows):.1f}s",
     ]
 
 
@@ -220,13 +236,20 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[거절] {e}", file=sys.stderr)
         return 2
 
-    header = ["모델", "질문", "첫답JSON", "재시도포함", "규칙통과", "한국어", "생각토큰", "평균지연", "가격표USD", "청구액"]
+    header = ["모델", "질문", "첫답JSON", "재시도포함", "규칙통과", "한국어", "생각토큰", "평균지연", "가격표USD", "청구액",
+              "거절됨", "최대사이"]
     print()
     print_table([header] + [summarize(m, info) for m, info in out["results"].items()])
     for model, info in out["results"].items():
         if info["error"]:
             print(f"  ! {model}: {info['error']}")
     print(f"\n가격표로 센 합계: {out['total_estimated_usd']:.4f} USD" + (f" · 상한으로 멈춤: {out['stopped']}" if out["stopped"] else ""))
+    rows_all = [r for info in out["results"].values() for r in info["rows"]]
+    if rows_all:
+        wall = rows_all[-1]["t_end"] - rows_all[0]["t_start"] + rows_all[0]["gap_s"]
+        asking = sum(r["ask_s"] for r in rows_all)
+        print(f"걸린 시간: 전체 {wall:.0f}초 = 묻기 {asking:.0f}초 + 그 밖 {wall - asking:.0f}초")
+    print("거절됨: 정책 필터가 한 번이라도 거절한 질문 수 · 최대사이: 앞 질문이 끝나고 다음 질문을 시작하기까지 가장 오래 걸린 시간")
     print("청구액: 서버가 답마다 알려 준 usage.cost 합 (*는 일부 답만 알려 줌, 단위는 OpenRouter 크레딧)")
 
     args.runs_dir.mkdir(exist_ok=True)

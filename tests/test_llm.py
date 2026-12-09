@@ -86,7 +86,7 @@ def test_ping_refused_for_paid_address_exits_with_2(capsys):
 # ---------------------------------------------------------------- JSON 해석 (P4)
 
 
-from openai import APIConnectionError, InternalServerError, NotFoundError
+from openai import APIConnectionError, BadRequestError, InternalServerError, NotFoundError
 
 
 @pytest.mark.parametrize("text", [
@@ -218,6 +218,41 @@ def test_other_server_500_still_stops():
     client = SeqClient([server_500("Error code: 500 - out of memory")])
     with pytest.raises(llm.LLMUnavailable):
         caller(client).ask_json([{"role": "user", "content": "q"}], model="m")
+
+
+def bad_request(message):
+    response = SimpleNamespace(request=None, status_code=400, headers={})
+    return BadRequestError(message, response=response, body=None)
+
+
+POLICY = ("Error code: 400 - Invalid prompt: your prompt was flagged as potentially violating"
+          " our usage policy. Please try again with a different prompt")
+
+
+def test_policy_refusal_is_asked_again_not_stopped():
+    """P9 준비 ④: OpenAI 정책 필터가 질문지를 거절해도 마을을 멈추지 않고 같은 질문을 한 번 더 한다."""
+    records = []
+    client = SeqClient([bad_request(POLICY), '{"action": "fish", "amount": 4, "reason": "r"}'])
+    reply = caller(client, records).ask_json([{"role": "user", "content": "q"}], model="m")
+    assert reply.data["amount"] == 4 and reply.calls == 2
+    assert records[0].parse_error.startswith(llm.POLICY_REFUSAL) and records[0].response == ""
+    assert records[0].cost_usd == 0.0
+    assert client.calls[1] == client.calls[0]
+
+
+def test_policy_refusal_twice_becomes_do_nothing_and_is_countable():
+    records = []
+    client = SeqClient([bad_request(POLICY), bad_request(POLICY)])
+    reply = caller(client, records).ask_json([{"role": "user", "content": "q"}], model="m")
+    assert reply.data is None and llm.POLICY_REFUSAL in reply.parse_error
+    assert [llm.POLICY_REFUSAL in r.parse_error for r in records] == [True, True]
+
+
+def test_other_bad_request_still_stops():
+    client = SeqClient([bad_request("Error code: 400 - invalid model parameter")])
+    with pytest.raises(llm.LLMUnavailable):
+        caller(client).ask_json([{"role": "user", "content": "q"}], model="m")
+    assert len(client.calls) == 1
 
 
 def test_missing_model_error_is_not_retried():
