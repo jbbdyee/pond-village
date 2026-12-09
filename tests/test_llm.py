@@ -232,7 +232,7 @@ def test_missing_model_error_is_not_retried():
 
 
 def test_local_calls_cost_nothing():
-    assert llm.estimate_cost("http://localhost:11434/v1", 1000, 1000) == 0.0
+    assert llm.estimate_cost("http://localhost:11434/v1", "qwen2.5:7b", 1000, 1000) == 0.0
 
 
 def test_cost_meter_stops_when_over_cap():
@@ -266,3 +266,153 @@ def test_check_ollama_names_missing_model():
 def test_check_ollama_explains_server_down():
     with pytest.raises(llm.LLMUnavailable, match="WSL"):
         llm.check_ollama("http://localhost:11434/v1", ["qwen2.5:7b"], client=SeqClient([], models=conn_error()))
+
+
+# ---------------------------------------------------------------- 유료 관문 (P9 준비 ④)
+
+PAID_URL = "https://openrouter.ai/api/v1"
+PAID_MODEL = "openai/gpt-6-luna"
+FAKE_KEY = "sk-or-v1-abcdef0123456789"
+
+
+def test_chat_paid_needs_allow_paid():
+    client = FakeClient()
+    with pytest.raises(llm.PaidCallNotAllowed, match="--paid"):
+        llm.chat([{"role": "user", "content": "hi"}], model=PAID_MODEL, base_url=PAID_URL, client=client)
+    assert client.calls == []
+
+
+def test_chat_paid_refuses_model_not_in_price_table():
+    client = FakeClient()
+    with pytest.raises(llm.PaidCallNotAllowed, match="가격표"):
+        llm.chat([{"role": "user", "content": "hi"}], model="some/unknown-model", base_url=PAID_URL,
+                 client=client, allow_paid=True)
+    assert client.calls == []
+
+
+def test_chat_paid_sends_reasoning_off_and_reads_cost():
+    usage = SimpleNamespace(
+        prompt_tokens=1000, completion_tokens=100,
+        completion_tokens_details=SimpleNamespace(reasoning_tokens=0),
+        model_extra={"cost": 0.00015},
+    )
+    client = FakeClient(usage=usage)
+    result = llm.chat([{"role": "user", "content": "hi"}], model=PAID_MODEL, base_url=PAID_URL,
+                      client=client, allow_paid=True)
+
+    assert client.calls[0]["extra_body"] == {"reasoning": {"effort": "none"}}
+    assert result.reasoning_tokens == 0
+    assert result.billed_usd == pytest.approx(0.00015)
+
+
+def test_chat_paid_reports_reasoning_tokens_when_not_turned_off():
+    usage = SimpleNamespace(prompt_tokens=10, completion_tokens=500,
+                            completion_tokens_details=SimpleNamespace(reasoning_tokens=420))
+    result = llm.chat([{"role": "user", "content": "hi"}], model=PAID_MODEL, base_url=PAID_URL,
+                      client=FakeClient(usage=usage), allow_paid=True)
+    assert result.reasoning_tokens == 420
+    assert result.billed_usd is None
+
+
+def test_local_chat_sends_no_reasoning_setting():
+    client = FakeClient()
+    llm.chat([{"role": "user", "content": "hi"}], client=client)
+    assert "extra_body" not in client.calls[0]
+
+
+def test_price_table_cost():
+    # luna: 입력 0.10 · 출력 0.50 USD / 100만 토큰
+    assert llm.estimate_cost(PAID_URL, PAID_MODEL, 1_000_000, 0) == pytest.approx(0.10)
+    assert llm.estimate_cost(PAID_URL, PAID_MODEL, 2000, 200) == pytest.approx(0.0003)
+    assert llm.estimate_cost(PAID_URL, "x-ai/grok-4.3", 1_000_000, 1_000_000) == pytest.approx(3.75)
+
+
+def test_price_table_has_the_five_experiment_models():
+    assert set(llm.PRICES) == {
+        "openai/gpt-6-luna", "anthropic/claude-haiku-5.5", "google/gemini-3.1-flash-lite",
+        "x-ai/grok-4.3", "qwen/qwen3.8-flash",
+    }
+
+
+def test_unknown_paid_model_cost_cannot_be_counted():
+    with pytest.raises(llm.PaidCallNotAllowed):
+        llm.estimate_cost(PAID_URL, "some/unknown-model", 10, 10)
+
+
+def test_caller_paid_needs_allow_paid_and_cost_cap():
+    with pytest.raises(llm.PaidCallNotAllowed, match="--paid"):
+        llm.LLMCaller(PAID_URL, meter=llm.CostMeter(3.0), client=FakeClient())
+    with pytest.raises(llm.PaidCallNotAllowed, match="상한"):
+        llm.LLMCaller(PAID_URL, allow_paid=True, client=FakeClient())
+    llm.LLMCaller(PAID_URL, allow_paid=True, meter=llm.CostMeter(3.0), client=FakeClient())  # 세 관문 통과
+
+
+def test_caller_paid_counts_cost_and_records_extra_fields():
+    usage = SimpleNamespace(prompt_tokens=2000, completion_tokens=200,
+                            completion_tokens_details=SimpleNamespace(reasoning_tokens=0), model_extra={"cost": 0.0003})
+    records = []
+    meter = llm.CostMeter(3.0)
+    caller = llm.LLMCaller(PAID_URL, allow_paid=True, meter=meter, record=records.append,
+                           client=FakeClient(text='{"a": 1}', usage=usage))
+    reply = caller.ask_json([{"role": "user", "content": "hi"}], model=PAID_MODEL)
+
+    assert reply.data == {"a": 1}
+    assert meter.total_usd == pytest.approx(0.0003)
+    assert records[0].cost_usd == pytest.approx(0.0003)
+    assert records[0].billed_usd == pytest.approx(0.0003)
+    assert records[0].reasoning_tokens == 0
+
+
+def test_caller_paid_stops_at_cost_cap():
+    usage = SimpleNamespace(prompt_tokens=1_000_000, completion_tokens=0)
+    caller = llm.LLMCaller(PAID_URL, allow_paid=True, meter=llm.CostMeter(0.15),
+                           client=FakeClient(text='{"a": 1}', usage=usage))
+    caller.ask_json([{"role": "user", "content": "hi"}], model=PAID_MODEL)  # 0.10
+    with pytest.raises(llm.CostCapExceeded):
+        caller.ask_json([{"role": "user", "content": "hi"}], model=PAID_MODEL)  # 0.20 > 0.15
+
+
+def test_ping_paid_with_unknown_model_is_refused_before_calling(capsys):
+    assert llm.main(["--ping", "--paid", "--model", "some/unknown-model"]) == 2
+    assert "가격표" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- 키 읽기
+
+
+def test_load_api_key_reads_only_that_line(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    env = tmp_path / ".env"
+    env.write_text(
+        "# 주석\nOTHER=nope\n\nexport OPENROUTER_API_KEY = \"" + FAKE_KEY + "\"\n", encoding="utf-8"
+    )
+    assert llm.load_api_key(env) == FAKE_KEY
+    assert "OPENROUTER_API_KEY" not in __import__("os").environ  # 환경에 풀지 않는다
+
+
+def test_load_api_key_prefers_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-from-env-123456")
+    assert llm.load_api_key(tmp_path / "없음.env") == "sk-from-env-123456"
+
+
+def test_load_api_key_missing_says_name_not_value(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    env = tmp_path / ".env"
+    env.write_text("OPENROUTER_API_KEY=\n", encoding="utf-8")
+    with pytest.raises(llm.PaidCallNotAllowed, match="OPENROUTER_API_KEY"):
+        llm.load_api_key(env)
+
+
+def test_redact_hides_key_shapes():
+    text = f"Incorrect API key provided: {FAKE_KEY}."
+    assert FAKE_KEY not in llm.redact(text)
+    assert "sk-***" in llm.redact(text)
+
+
+def test_caller_error_message_never_contains_key():
+    response = SimpleNamespace(request=None, status_code=401, headers={})
+    client = SeqClient([NotFoundError(f"bad key {FAKE_KEY}", response=response, body=None)])
+    caller = llm.LLMCaller(PAID_URL, allow_paid=True, meter=llm.CostMeter(3.0), client=client)
+    with pytest.raises(llm.LLMUnavailable) as info:
+        caller.ask_json([{"role": "user", "content": "hi"}], model=PAID_MODEL)
+    assert FAKE_KEY not in str(info.value)

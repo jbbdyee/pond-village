@@ -1,6 +1,11 @@
 """LLM 호출은 전부 이 모듈에서만 한다 (지침 규칙 2).
 
-- `chat`: 한 번 묻고 글로 받는다. 로컬 주소가 아니면 거절한다 (유료 호출은 아직 닫혀 있다).
+- `chat`: 한 번 묻고 글로 받는다. 로컬 주소가 아니면 `allow_paid=True`이고 가격표(`PRICES`)에
+  있는 모델일 때만 부른다. 유료 호출에는 "생각하기 끄기"(`REASONING_OFF`)를 함께 보낸다.
+- 유료 호출의 세 관문 (지침 규칙 3): ① `allow_paid`(`--paid`) ② 비용 상한(`LLMCaller`가 상한 없는 계량기를
+  거절) ③ 가격표에 있는 모델. 하나라도 없으면 부르기 전에 `PaidCallNotAllowed`.
+- `load_api_key`: `.env`에서 `OPENROUTER_API_KEY` 한 줄만 읽어 돌려준다. 값은 화면·로그·기록에 남기지 않고,
+  프로그램 전체 환경(os.environ)에도 넣지 않는다. 오류 글에는 `redact`로 키 모양을 가린다.
 - `parse_json`: 받은 글을 dict로 바꾼다. ```json 상자나 앞뒤 군말이 있어도 첫 { ~ 마지막 }을 읽는다.
 - `LLMCaller.ask_json`: 어부가 쓰는 입구. JSON 모드로 묻고, 해석에 실패하면 1번 더 묻고,
   그래도 실패하면 data=None과 parse_error를 돌려준다 (절대 멈추지 않는다, 지침 규칙 6).
@@ -9,6 +14,7 @@
   (WSL이 쉬면 Ollama가 꺼져 호출마다 120초씩 멈추기 때문)
 
 실행: uv run python -m pondvillage.llm --ping
+      uv run python -m pondvillage.llm --ping --paid --model openai/gpt-6-luna   (유료 1번)
 """
 
 from __future__ import annotations
@@ -17,9 +23,11 @@ import argparse
 import json
 import re
 import sys
+import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import urlparse
 
 from openai import APIConnectionError, APITimeoutError, InternalServerError, OpenAI, OpenAIError
@@ -31,12 +39,31 @@ LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 TIMEOUT_SECONDS = 120.0
 CHECK_TIMEOUT_SECONDS = 5.0
 
+# ---- 유료 (P9 준비 ④)
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+API_KEY_NAME = "OPENROUTER_API_KEY"
+ENV_FILE = Path(".env")
+# 100만 토큰당 (입력, 출력) USD. 2026-11-18 OpenRouter 모델 목록 기준 (NOTES P9 준비 ③).
+# 생각(reasoning) 토큰은 출력 값으로 청구된다. 값이 바뀌면 여기와 NOTES를 같이 고친다.
+PRICES: dict[str, tuple[float, float]] = {
+    "openai/gpt-6-luna": (0.10, 0.50),
+    "anthropic/claude-haiku-5.5": (0.10, 0.50),
+    "google/gemini-3.1-flash-lite": (0.25, 1.50),
+    "x-ai/grok-4.3": (1.25, 2.50),
+    "qwen/qwen3.8-flash": (0.15, 0.47),
+}
+# OpenRouter의 "생각하기 끄기". exclude(생각을 숨김)는 끄는 게 아니라 값은 그대로 내므로 쓰지 않는다.
+# 생각이 꼭 필요한 모델은 이 값을 거절한다 (그럼 LLMUnavailable로 멈춘다).
+REASONING_OFF = {"reasoning": {"effort": "none"}}
+# 오류 글에 키가 섞여 나오지 않게 가리는 모양 (sk-or-v1-... 등)
+_SECRET_PATTERN = re.compile(r"sk-[A-Za-z0-9_\-]{6,}")
+
 # 해석에 실패했을 때 두 번째로 물을 때 덧붙이는 말
 RETRY_NUDGE = "방금 답은 JSON으로 읽을 수 없었다. 다른 글 없이 JSON 객체 하나로만 다시 답하라."
 
 
 class PaidCallNotAllowed(RuntimeError):
-    """로컬이 아닌 주소로 호출하려 할 때. 유료 호출은 아직 열지 않았다."""
+    """유료 관문(--paid·비용 상한·가격표·키) 중 하나가 없을 때. 부르기 전에 멈춘다."""
 
 
 class LLMUnavailable(RuntimeError):
@@ -57,6 +84,8 @@ class LLMResult:
     completion_tokens: int
     latency_ms: int
     aborted: str | None = None  # 서버가 답을 만들다 스스로 멈췄으면 그 이유 (text는 빈 글)
+    reasoning_tokens: int = 0  # 출력 중 "생각" 토큰 (꺼졌으면 0이어야 한다)
+    billed_usd: float | None = None  # 서버가 알려 준 실제 청구액 (OpenRouter usage.cost, 없으면 None)
 
 
 # 서버는 살아 있는데 모델이 답을 끝내지 못한 경우 (P8에서 만남: 같은 말을 되풀이하다
@@ -84,6 +113,9 @@ class CallRecord:
     latency_ms: int
     cost_usd: float
     parse_error: str | None  # 이 답을 JSON으로 못 읽었으면 그 이유
+    # 아래 둘은 시험 호출 비교용. llm_calls 표에는 적지 않는다 (SPEC 7장 모양 그대로)
+    reasoning_tokens: int = 0
+    billed_usd: float | None = None
 
 
 @dataclass(frozen=True)
@@ -99,10 +131,71 @@ def is_local(base_url: str) -> bool:
     return urlparse(base_url).hostname in LOCAL_HOSTS
 
 
+def redact(text: str) -> str:
+    """오류 글 속 키 모양(sk-...)을 가린다. 화면·기록에 키가 새지 않게."""
+    return _SECRET_PATTERN.sub("sk-***", text)
+
+
+def load_api_key(env_file: Path = ENV_FILE, name: str = API_KEY_NAME) -> str:
+    """키 하나를 읽어 돌려준다. 이미 환경 변수에 있으면 그것, 없으면 `.env`에서 그 줄만 읽는다.
+
+    `.env` 모양: `이름=값` (앞의 `export `, 값 양쪽 따옴표, `#` 주석 줄은 무시).
+    값을 os.environ에 넣지 않고, 어떤 오류 글에도 값을 담지 않는다.
+    """
+    value = os.environ.get(name, "").strip()
+    if not value and env_file.is_file():
+        for line in env_file.read_text(encoding="utf-8-sig").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, raw = line.partition("=")
+            key = key.strip()
+            if key.startswith("export "):
+                key = key[len("export "):].strip()
+            if key != name:
+                continue
+            raw = raw.strip()
+            if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "'\"":
+                raw = raw[1:-1]
+            value = raw.strip()
+            break
+    if not value:
+        raise PaidCallNotAllowed(f"{name} 가 환경 변수에도 {env_file} 에도 없습니다")
+    return value
+
+
 def make_client(base_url: str, timeout: float = TIMEOUT_SECONDS) -> OpenAI:
     # Ollama는 키를 검사하지 않지만 openai 패키지는 빈 키를 거절해서 아무 값이나 넣는다.
+    # 로컬이 아니면 .env의 키를 읽어 이 클라이언트에만 넘긴다.
     # 재시도는 우리가 직접 하므로 패키지 자체 재시도는 끈다 (꺼진 서버에서 오래 기다리지 않게).
-    return OpenAI(base_url=base_url, api_key="ollama", timeout=timeout, max_retries=0)
+    api_key = "ollama" if is_local(base_url) else load_api_key()
+    return OpenAI(base_url=base_url, api_key=api_key, timeout=timeout, max_retries=0)
+
+
+def check_paid_allowed(base_url: str, model: str, allow_paid: bool) -> None:
+    """유료 관문 ①③: 로컬이 아니면 --paid가 켜져 있고 가격표에 있는 모델이어야 한다."""
+    if is_local(base_url):
+        return
+    if not allow_paid:
+        raise PaidCallNotAllowed(f"로컬 주소가 아닙니다: {base_url} (유료 호출은 --paid를 켰을 때만)")
+    if model not in PRICES:
+        raise PaidCallNotAllowed(f"가격표(PRICES)에 없는 모델입니다: {model} (비용을 셀 수 없어 부르지 않음)")
+
+
+def _get(obj: object, *path: str) -> object:
+    """usage 안쪽 값을 꺼낸다. 필드든 dict든(OpenRouter 추가 필드는 model_extra에) 없으면 None."""
+    for key in path:
+        if obj is None:
+            return None
+        if isinstance(obj, dict):
+            obj = obj.get(key)
+            continue
+        value = getattr(obj, key, None)
+        if value is None:
+            extra = getattr(obj, "model_extra", None) or {}
+            value = extra.get(key)
+        obj = value
+    return obj
 
 
 def chat(
@@ -113,30 +206,35 @@ def chat(
     temperature: float = 0.0,
     json_mode: bool = False,
     client: OpenAI | None = None,
+    allow_paid: bool = False,
 ) -> LLMResult:
-    """LLM에 한 번 묻는다. 로컬 주소가 아니면 호출하지 않고 멈춘다.
+    """LLM에 한 번 묻는다. 유료 관문을 못 넘으면 호출하지 않고 멈춘다.
 
     json_mode: True면 "JSON 객체 하나로만 답하라"고 서버에 요청한다
                (OpenAI 호환 `response_format={"type": "json_object"}`, Ollama도 지원).
+    allow_paid: True일 때만 로컬이 아닌 주소를 부른다. 그때는 생각하기 끄기를 함께 보낸다.
     """
-    if not is_local(base_url):
-        raise PaidCallNotAllowed(
-            f"로컬 주소가 아닙니다: {base_url} (유료 호출은 --paid와 cost_cap_usd가 생긴 뒤에만)"
-        )
+    check_paid_allowed(base_url, model, allow_paid)
     client = client or make_client(base_url)
     started = time.perf_counter()
-    extra = {"response_format": {"type": "json_object"}} if json_mode else {}
+    extra: dict = {"response_format": {"type": "json_object"}} if json_mode else {}
+    if not is_local(base_url):
+        extra["extra_body"] = REASONING_OFF
     response = client.chat.completions.create(
         model=model, messages=messages, temperature=temperature, **extra
     )
     latency_ms = round((time.perf_counter() - started) * 1000)
     usage = response.usage
+    reasoning = _get(usage, "completion_tokens_details", "reasoning_tokens")
+    billed = _get(usage, "cost")
     return LLMResult(
         text=response.choices[0].message.content or "",
         model=model,
         prompt_tokens=usage.prompt_tokens if usage else 0,
         completion_tokens=usage.completion_tokens if usage else 0,
         latency_ms=latency_ms,
+        reasoning_tokens=int(reasoning) if isinstance(reasoning, (int, float)) else 0,
+        billed_usd=float(billed) if isinstance(billed, (int, float)) else None,
     )
 
 
@@ -170,14 +268,21 @@ def parse_json(text: str) -> tuple[dict | None, str | None]:
 
 
 def is_free(base_url: str) -> bool:
-    """로컬 Ollama는 0원. 유료 모델 가격표는 본 실험 모델을 고른 뒤(P9 전) 붙인다."""
+    """로컬 Ollama는 0원."""
     return is_local(base_url)
 
 
-def estimate_cost(base_url: str, prompt_tokens: int, completion_tokens: int) -> float:
+def estimate_cost(base_url: str, model: str, prompt_tokens: int, completion_tokens: int) -> float:
+    """가격표로 센 비용(USD). 로컬은 0. 가격표에 없는 유료 모델은 셀 수 없으므로 멈춘다.
+
+    completion_tokens에는 생각 토큰도 들어 있다 (OpenAI 호환 usage 약속).
+    """
     if is_free(base_url):
         return 0.0
-    raise PaidCallNotAllowed("유료 모델 가격표가 아직 없습니다")
+    if model not in PRICES:
+        raise PaidCallNotAllowed(f"가격표(PRICES)에 없는 모델입니다: {model}")
+    price_in, price_out = PRICES[model]
+    return (prompt_tokens * price_in + completion_tokens * price_out) / 1_000_000
 
 
 class CostMeter:
@@ -211,12 +316,20 @@ class LLMCaller:
         meter: CostMeter | None = None,
         record: Callable[[CallRecord], None] | None = None,
         client: OpenAI | None = None,
+        allow_paid: bool = False,
     ) -> None:
         self.base_url = base_url
         self.temperature = temperature
         self.meter = meter or CostMeter(None)
         self.record = record
         self.client = client
+        self.allow_paid = allow_paid
+        # 유료 관문 ②: 로컬이 아니면 상한이 있는 계량기가 꼭 있어야 한다 (지침 규칙 3)
+        if not is_local(base_url):
+            if not allow_paid:
+                raise PaidCallNotAllowed(f"로컬 주소가 아닙니다: {base_url} (유료 호출은 --paid를 켰을 때만)")
+            if self.meter.cap_usd is None:
+                raise PaidCallNotAllowed("유료 호출에는 비용 상한(cost_cap_usd)이 꼭 있어야 합니다")
 
     def _call(self, messages: list[dict[str, str]], model: str) -> LLMResult:
         """한 번 부른다. 연결이 끊기면 1번 더, 그래도 안 되면 LLMUnavailable.
@@ -229,20 +342,19 @@ class LLMCaller:
             try:
                 return chat(
                     messages, model=model, base_url=self.base_url, temperature=self.temperature,
-                    json_mode=True, client=self.client,
+                    json_mode=True, client=self.client, allow_paid=self.allow_paid,
                 )
             except (APIConnectionError, APITimeoutError) as e:
                 last = e
             except InternalServerError as e:
                 if not is_generation_abort(e):
-                    raise LLMUnavailable(f"{model} 호출 실패: {e}") from e
+                    raise LLMUnavailable(redact(f"{model} 호출 실패: {e}")) from e
                 latency = round((time.perf_counter() - started) * 1000)
-                return LLMResult("", model, 0, 0, latency, aborted=str(e))
-            except OpenAIError as e:  # 모델 없음 등: 다시 불러도 같다
-                raise LLMUnavailable(f"{model} 호출 실패: {e}") from e
-        raise LLMUnavailable(
-            f"{self.base_url} 의 {model} 에 닿지 않습니다: {last}. Ollama(WSL)가 켜져 있는지 확인하세요."
-        ) from last
+                return LLMResult("", model, 0, 0, latency, aborted=redact(str(e)))
+            except OpenAIError as e:  # 모델 없음·키 틀림 등: 다시 불러도 같다
+                raise LLMUnavailable(redact(f"{model} 호출 실패: {e}")) from e
+        hint = "Ollama(WSL)가 켜져 있는지 확인하세요." if is_local(self.base_url) else "인터넷 연결을 확인하세요."
+        raise LLMUnavailable(redact(f"{self.base_url} 의 {model} 에 닿지 않습니다: {last}. {hint}")) from last
 
     def ask_json(
         self,
@@ -266,13 +378,14 @@ class LLMCaller:
                 data, error = None, f"모델이 답을 끝내지 못함: {result.aborted}"
             else:
                 data, error = parse_json(result.text)
-            cost = estimate_cost(self.base_url, result.prompt_tokens, result.completion_tokens)
+            cost = estimate_cost(self.base_url, model, result.prompt_tokens, result.completion_tokens)
             if self.record is not None:
                 self.record(CallRecord(
                     day=day, agent_id=agent_id, phase=phase, model=model,
                     prompt=json.dumps(convo, ensure_ascii=False), response=result.text,
                     prompt_tokens=result.prompt_tokens, completion_tokens=result.completion_tokens,
                     latency_ms=result.latency_ms, cost_usd=cost, parse_error=error,
+                    reasoning_tokens=result.reasoning_tokens, billed_usd=result.billed_usd,
                 ))
             self.meter.add(cost)  # 기록한 뒤에 검사: 상한을 넘긴 호출도 남는다
             if data is not None:
@@ -312,37 +425,44 @@ def check_ollama(base_url: str, models: list[str], client: OpenAI | None = None)
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="연못마을 LLM 연결 확인")
     parser.add_argument("--ping", action="store_true", help="모델에 인사를 보내고 답을 출력")
-    parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
+    parser.add_argument("--base-url", default=None, help="기본: 로컬 Ollama, --paid면 OpenRouter")
     parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--paid", action="store_true", help="유료 주소 허용 (가격표에 있는 모델만, 1번 호출)")
     args = parser.parse_args(argv)
 
     if not args.ping:
         parser.print_help()
         return 0
 
+    base_url = args.base_url or (OPENROUTER_BASE_URL if args.paid else DEFAULT_BASE_URL)
     try:
         result = chat(
             [{"role": "user", "content": "한 문장으로 짧게 인사해 줘."}],
             model=args.model,
-            base_url=args.base_url,
+            base_url=base_url,
+            allow_paid=args.paid,
         )
     except PaidCallNotAllowed as error:
         print(f"[거절] {error}", file=sys.stderr)
         return 2
     except OpenAIError as error:
-        print(
-            f"[실패] {args.base_url} 의 {args.model} 호출에 실패했습니다: {error}\n"
-            "Ollama가 켜져 있는지(Ubuntu가 쉬고 있지 않은지), 모델 이름이 맞는지 확인하세요.",
-            file=sys.stderr,
+        hint = (
+            "Ollama가 켜져 있는지(Ubuntu가 쉬고 있지 않은지), 모델 이름이 맞는지 확인하세요."
+            if is_local(base_url) else "키·모델 이름·인터넷 연결을 확인하세요."
         )
+        print(redact(f"[실패] {base_url} 의 {args.model} 호출에 실패했습니다: {error}\n{hint}"), file=sys.stderr)
         return 1
 
-    print(f"모델: {result.model} ({args.base_url})")
+    print(f"모델: {result.model} ({base_url})")
     print(f"응답: {result.text.strip()}")
     print(
         f"토큰: 입력 {result.prompt_tokens} / 출력 {result.completion_tokens}"
-        f" · 걸린 시간: {result.latency_ms}ms"
+        f" (생각 {result.reasoning_tokens}) · 걸린 시간: {result.latency_ms}ms"
     )
+    if not is_local(base_url):
+        cost = estimate_cost(base_url, args.model, result.prompt_tokens, result.completion_tokens)
+        billed = "모름" if result.billed_usd is None else f"{result.billed_usd:.6f}"
+        print(f"비용: 가격표 {cost:.6f} USD · 서버가 알려 준 청구액 {billed}")
     return 0
 
 

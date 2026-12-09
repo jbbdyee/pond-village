@@ -29,7 +29,8 @@ llm:
   model: "qwen2.5:7b"                     # 개발용 (2026-11-15 3개 비교 후 결정, NOTES 참고)
   temperature: 0.7
   persona_enabled: false                  # false: 이름만 준다 (1단계 모델 마을). true면 아래 persona도 넣는다
-  cost_cap_usd: 1.0                       # 실행 1회 비용 상한, USD (로컬 모델은 0원이라 닿지 않음)
+  cost_cap_usd: 3.0                       # 실행 1회 비용 상한, USD (2026-11-18 1→3, NOTES P9 준비 ③). 로컬은 0원
+                                          # 1단계 전체는 우선 25 USD (EXPERIMENT 공통 설정, 실험 러너가 P9에서 지킨다)
 
 # 어부마다 model: "..."을 적으면 그 모델로 부른다. 비우면 위 llm.model.
 
