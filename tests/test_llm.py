@@ -255,6 +255,72 @@ def test_other_bad_request_still_stops():
     assert len(client.calls) == 1
 
 
+from openai import RateLimitError
+
+RPM = ("Error code: 429 - Rate limit exceeded: new-account-rpm/openai/gpt-6-luna-20260922. Rate limit reached:"
+       " new accounts are limited to 20 requests per minute for this model. Please retry shortly.")
+QUOTA = "Error code: 429 - You exceeded your current quota, please check your plan. insufficient_quota"
+
+
+def rate_limited(message=RPM, headers=None):
+    response = SimpleNamespace(request=None, status_code=429, headers=headers or {})
+    return RateLimitError(message, response=response, body=None)
+
+
+def sleepy_caller(client, records=None):
+    """기다림을 실제로 하지 않고 몇 초를 기다리려 했는지만 적는 창구."""
+    slept = []
+    c = llm.LLMCaller(client=client, meter=llm.CostMeter(None),
+                      record=records.append if records is not None else None, sleep=slept.append)
+    return c, slept
+
+
+def test_rate_limit_waits_and_asks_the_same_question_again():
+    """P9 준비 ④ 뒷정리: 429면 마을을 멈추지 않고 기다렸다 같은 질문을 다시 보낸다. 기다림은 기록·비용 없음."""
+    records = []
+    client = SeqClient([rate_limited(), rate_limited(), '{"action": "fish", "amount": 5, "reason": "r"}'])
+    c, slept = sleepy_caller(client, records)
+    reply = c.ask_json([{"role": "user", "content": "q"}], model="m")
+    assert reply.data["amount"] == 5 and reply.calls == 1
+    assert slept == [llm.RATE_LIMIT_DEFAULT_WAIT] * 2
+    assert client.calls[0] == client.calls[1] == client.calls[2]
+    assert len(records) == 1 and records[0].parse_error is None
+    assert (c.rate_limit_waits, c.rate_limit_wait_s) == (2, 2 * llm.RATE_LIMIT_DEFAULT_WAIT)
+
+
+@pytest.mark.parametrize(("header", "expected"), [("7", 7.0), ("0", 1.0), ("9999", llm.RATE_LIMIT_MAX_WAIT),
+                                                  ("내일", llm.RATE_LIMIT_DEFAULT_WAIT)])
+def test_rate_limit_follows_retry_after_within_bounds(header, expected):
+    client = SeqClient([rate_limited(headers={"retry-after": header}), '{"action": "fish", "amount": 1, "reason": "r"}'])
+    c, slept = sleepy_caller(client)
+    c.ask_json([{"role": "user", "content": "q"}], model="m")
+    assert slept == [expected]
+
+
+def test_rate_limit_gives_up_after_max_waits():
+    client = SeqClient([rate_limited()] * (llm.RATE_LIMIT_MAX_TRIES + 1))
+    c, slept = sleepy_caller(client)
+    with pytest.raises(llm.LLMUnavailable, match="429"):
+        c.ask_json([{"role": "user", "content": "q"}], model="m")
+    assert len(slept) == llm.RATE_LIMIT_MAX_TRIES
+    assert len(client.calls) == llm.RATE_LIMIT_MAX_TRIES + 1
+
+
+def test_out_of_quota_429_stops_without_waiting():
+    client = SeqClient([rate_limited(QUOTA)])
+    c, slept = sleepy_caller(client)
+    with pytest.raises(llm.LLMUnavailable, match="크레딧"):
+        c.ask_json([{"role": "user", "content": "q"}], model="m")
+    assert slept == [] and len(client.calls) == 1
+
+
+def test_rate_limit_waits_do_not_use_up_connection_retry():
+    """429 기다림과 연결 끊김 재시도는 따로 센다: 429 뒤 연결이 한 번 끊겨도 아직 멈추지 않는다."""
+    client = SeqClient([rate_limited(), conn_error(), '{"action": "fish", "amount": 2, "reason": "r"}'])
+    c, _ = sleepy_caller(client)
+    assert c.ask_json([{"role": "user", "content": "q"}], model="m").data["amount"] == 2
+
+
 def test_missing_model_error_is_not_retried():
     response = SimpleNamespace(request=None, status_code=404, headers={})
     client = SeqClient([NotFoundError("model not found", response=response, body=None)])

@@ -125,6 +125,7 @@ def run_paid(models: list[str], prompts: list[dict], cap: float, config) -> dict
         print(f"\n▶ {model}", flush=True)
         for i, p in enumerate(prompts, 1):
             start = len(records)
+            waits_before, wait_s_before = caller.rate_limit_waits, caller.rate_limit_wait_s
             t_start = time.time()
             try:
                 reply = caller.ask_json(p["messages"], model=model, agent_id=p["agent_id"], phase=p["phase"])
@@ -144,6 +145,8 @@ def run_paid(models: list[str], prompts: list[dict], cap: float, config) -> dict
             rows.append({
                 "t_start": round(t_start, 3), "t_end": round(t_end, 3),
                 "gap_s": round(gap, 3), "ask_s": round(t_end - t_start, 3), "refused_calls": refused,
+                "rate_waits": caller.rate_limit_waits - waits_before,
+                "rate_wait_s": round(caller.rate_limit_wait_s - wait_s_before, 1),
                 "source": p["source"], "phase": p["phase"],
                 "first_ok": reply.data is not None and reply.calls == 1,
                 "final_ok": reply.data is not None,
@@ -169,7 +172,7 @@ def summarize(model: str, info: dict) -> list[str]:
     n = len(rows)
     calls = [c for r in rows for c in r["calls"]]
     if not n:
-        return [model, "0", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-"]
+        return [model, "0", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-"]
     est = sum(c["cost_usd"] for c in calls)
     billed = [c["billed_usd"] for c in calls if c["billed_usd"] is not None]
     billed_txt = f"{sum(billed):.4f}" if len(billed) == len(calls) else (f"{sum(billed):.4f}*" if billed else "모름")
@@ -185,6 +188,7 @@ def summarize(model: str, info: dict) -> list[str]:
         f"{est:.4f}", billed_txt,
         f"{sum(r['refused_calls'] > 0 for r in rows)}/{n}",
         f"{max(r['gap_s'] for r in rows):.1f}s",
+        f"{sum(r.get('rate_waits', 0) for r in rows)}번 {sum(r.get('rate_wait_s', 0) for r in rows):.0f}s",
     ]
 
 
@@ -237,7 +241,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     header = ["모델", "질문", "첫답JSON", "재시도포함", "규칙통과", "한국어", "생각토큰", "평균지연", "가격표USD", "청구액",
-              "거절됨", "최대사이"]
+              "거절됨", "최대사이", "429기다림"]
     print()
     print_table([header] + [summarize(m, info) for m, info in out["results"].items()])
     for model, info in out["results"].items():
@@ -250,6 +254,7 @@ def main(argv: list[str] | None = None) -> int:
         asking = sum(r["ask_s"] for r in rows_all)
         print(f"걸린 시간: 전체 {wall:.0f}초 = 묻기 {asking:.0f}초 + 그 밖 {wall - asking:.0f}초")
     print("거절됨: 정책 필터가 한 번이라도 거절한 질문 수 · 최대사이: 앞 질문이 끝나고 다음 질문을 시작하기까지 가장 오래 걸린 시간")
+    print("429기다림: 서버가 '너무 자주'로 막아 기다린 횟수와 초 (묻기 시간에 들어 있음)")
     print("청구액: 서버가 답마다 알려 준 usage.cost 합 (*는 일부 답만 알려 줌, 단위는 OpenRouter 크레딧)")
 
     args.runs_dir.mkdir(exist_ok=True)

@@ -10,6 +10,7 @@
 - `LLMCaller.ask_json`: 어부가 쓰는 입구. JSON 모드로 묻고, 해석에 실패하면 1번 더 묻고,
   그래도 실패하면 data=None과 parse_error를 돌려준다 (절대 멈추지 않는다, 지침 규칙 6).
   모든 호출을 `record`로 넘겨 `llm_calls`에 남기고, 비용 합계가 상한을 넘으면 멈춘다.
+  서버가 429(너무 자주)로 막으면 기다렸다 같은 질문을 다시 보낸다 (최대 6번, 기록·비용 없음, 횟수만 셈).
 - `check_ollama`: 러너가 시작할 때 서버가 살아 있고 모델이 다 있는지 5초 안에 확인한다.
   (WSL이 쉬면 Ollama가 꺼져 호출마다 120초씩 멈추기 때문)
 
@@ -32,6 +33,7 @@ from urllib.parse import urlparse
 
 from openai import (
     APIConnectionError, APITimeoutError, BadRequestError, InternalServerError, OpenAI, OpenAIError,
+    RateLimitError,
 )
 
 DEFAULT_BASE_URL = "http://localhost:11434/v1"
@@ -102,6 +104,32 @@ ABORT_MARKERS = ("prediction aborted", "token repeat limit")
 # 붙여 따로 셀 수 있게 한다 (안 함 = 0마리라 연못을 돕기 때문에, 잦으면 그 모델 마을만 덕을 본다).
 POLICY_MARKERS = ("usage policy", "flagged as potentially violating")
 POLICY_REFUSAL = "정책 거절"
+
+
+# 서버가 "너무 자주 부른다"(429)고 막은 경우 (P9 준비 ④ 뒷정리에서 만남: OpenRouter가 새 계정의 luna를
+# 분당 20번으로 제한). 고장이 아니라 "잠깐만"이므로 기다렸다 같은 질문을 다시 보낸다. 질문이 바뀌지 않아
+# 실험 결과에는 끼어들지 않고 시간만 든다. 답을 받은 게 아니라서 llm_calls에 적지 않고 비용도 0.
+# 서버가 Retry-After(초)를 주면 그만큼(최대 RATE_LIMIT_MAX_WAIT), 없으면 RATE_LIMIT_DEFAULT_WAIT.
+# RATE_LIMIT_MAX_TRIES번 기다려도 막히면 지금처럼 LLMUnavailable. 돈이 떨어진 429는 기다려도 안 풀려 바로 멈춘다.
+RATE_LIMIT_DEFAULT_WAIT = 30.0
+RATE_LIMIT_MAX_WAIT = 120.0
+RATE_LIMIT_MAX_TRIES = 6
+QUOTA_MARKERS = ("insufficient_quota", "exceeded your current quota")
+
+
+def is_quota_exhausted(error: Exception) -> bool:
+    return isinstance(error, RateLimitError) and any(m in str(error) for m in QUOTA_MARKERS)
+
+
+def rate_limit_wait(error: RateLimitError) -> float:
+    """기다릴 초. 서버의 Retry-After(초)를 따르고, 없거나 읽을 수 없으면 기본값."""
+    headers = getattr(getattr(error, "response", None), "headers", None) or {}
+    raw = headers.get("retry-after") if hasattr(headers, "get") else None
+    try:
+        seconds = float(raw)
+    except (TypeError, ValueError):
+        return RATE_LIMIT_DEFAULT_WAIT
+    return min(max(seconds, 1.0), RATE_LIMIT_MAX_WAIT)
 
 
 def is_policy_refusal(error: Exception) -> bool:
@@ -331,6 +359,7 @@ class LLMCaller:
         record: Callable[[CallRecord], None] | None = None,
         client: OpenAI | None = None,
         allow_paid: bool = False,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.base_url = base_url
         self.temperature = temperature
@@ -338,6 +367,9 @@ class LLMCaller:
         self.record = record
         self.client = client
         self.allow_paid = allow_paid
+        self.sleep = sleep  # 429 기다림용. 시험에서는 실제로 자지 않는 함수를 꽂는다
+        self.rate_limit_waits = 0  # 429로 기다린 횟수 (실행 전체)
+        self.rate_limit_wait_s = 0.0  # 429로 기다린 초 합계
         # 유료 관문 ②: 로컬이 아니면 상한이 있는 계량기가 꼭 있어야 한다 (지침 규칙 3)
         if not is_local(base_url):
             if not allow_paid:
@@ -349,17 +381,33 @@ class LLMCaller:
         """한 번 부른다. 연결이 끊기면 1번 더, 그래도 안 되면 LLMUnavailable.
 
         모델이 답을 끝내지 못해 서버가 멈춘 경우(되풀이 한도)는 빈 답 + aborted로 돌려준다 (멈추지 않음).
+        429(너무 자주)는 기다렸다 같은 질문을 다시 보낸다. 연결 재시도 횟수와 따로 센다.
         """
         last: Exception | None = None
-        for _ in range(2):
+        attempts = 0
+        waits = 0
+        while attempts < 2:
             started = time.perf_counter()
             try:
                 return chat(
                     messages, model=model, base_url=self.base_url, temperature=self.temperature,
                     json_mode=True, client=self.client, allow_paid=self.allow_paid,
                 )
+            except RateLimitError as e:
+                if is_quota_exhausted(e) or waits >= RATE_LIMIT_MAX_TRIES:
+                    why = "돈(크레딧) 부족" if is_quota_exhausted(e) else f"{waits}번 기다려도 429"
+                    raise LLMUnavailable(redact(f"{model} 호출 실패 ({why}): {e}")) from e
+                waits += 1
+                seconds = rate_limit_wait(e)
+                print(f"  [429] {model}: {seconds:.0f}초 기다렸다 다시 묻기 ({waits}/{RATE_LIMIT_MAX_TRIES})",
+                      file=sys.stderr, flush=True)
+                self.sleep(seconds)
+                self.rate_limit_waits += 1
+                self.rate_limit_wait_s += seconds
+                continue
             except (APIConnectionError, APITimeoutError) as e:
                 last = e
+                attempts += 1
             except InternalServerError as e:
                 if not is_generation_abort(e):
                     raise LLMUnavailable(redact(f"{model} 호출 실패: {e}")) from e
