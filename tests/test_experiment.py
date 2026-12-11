@@ -389,3 +389,118 @@ def test_seeds_option_overrides_file_without_touching_it(tmp_path, capsys):
     assert "시드 4" in capsys.readouterr().out
     assert Path(path).read_text(encoding="utf-8") == before
     assert experiment.main([str(path), "--seeds", "x", "--dry-run"]) == 1
+
+
+# ---------------------------------------------------------------- 유료 본 실험 (P9): --paid · 전체 예산 · 시드 먼저
+
+PAID = "https://openrouter.ai/api/v1"
+LUNA, HAIKU = "openai/gpt-6-luna", "anthropic/claude-haiku-5.5"
+
+
+def _write_paid_exp(tmp_path, days=1, name="p9"):
+    (tmp_path / "base.yaml").write_text((ROOT / "configs" / "base.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+    path = tmp_path / f"{name}_t.yaml"
+    path.write_text(
+        f"experiment: {name}\nbase: base.yaml\ndays: {days}\nseeds: [1, 2]\nllm:\n  base_url: \"{PAID}\"\nvillages:\n"
+        f"  - name: S-luna\n    models: [{LUNA}, {LUNA}, {LUNA}, {LUNA}, {LUNA}]\n"
+        f"  - name: X-two\n    models: [{LUNA}, {HAIKU}, {LUNA}, {HAIKU}, {LUNA}]\n    rotate: true\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+@pytest.fixture
+def paid_fake(monkeypatch):
+    """가짜 OpenRouter. 키는 있는 척하고, Ollama 점검은 부르면 실패하게 (유료 마을에는 필요 없다)."""
+    fake = RoutingFake(models=())
+    monkeypatch.setattr(llm, "make_client", lambda *a, **kw: fake)
+    monkeypatch.setattr(llm, "load_api_key", lambda *a, **kw: "sk-test")
+
+    def no_ollama(*a, **kw):
+        raise AssertionError("유료 마을에서 Ollama를 점검하면 안 된다")
+
+    monkeypatch.setattr(llm, "check_ollama", no_ollama)
+    return fake
+
+
+def test_repo_p9_files_plan_30_paid_runs_seed_first_with_spec_numbers_untouched():
+    files = [ROOT / "configs" / "p9_same.yaml", ROOT / "configs" / "p9_mixed.yaml"]
+    planned = experiment.plan([experiment.load_experiment(f) for f in files], seed_first=True)
+    assert len(planned) == 30  # (S 5 + X 1) × 시드 5
+    assert [p.seed for p in planned] == sorted(p.seed for p in planned)  # 시드 1의 마을 6개가 먼저
+    assert [p.condition for p in planned[:6]] == ["p9-S-luna", "p9-S-haiku", "p9-S-gemini", "p9-S-grok",
+                                                  "p9-S-qwen38", "p9-X-five"]
+    base = config_from_dict(experiment.load_experiment(files[0]).base_raw)
+    for p in planned:
+        assert p.days == 30 and experiment.is_paid(p)
+        assert p.config.llm.base_url == PAID and p.config.llm.cost_cap_usd == 3.0
+        assert p.config.pond == base.pond and p.config.economy == base.economy  # 숫자 규칙은 그대로
+        assert not p.config.llm.persona_enabled and p.config.talk.enabled
+        assert set(p.models.values()) <= set(llm.PRICES)  # 가격표에 없는 모델은 없다
+    xs = [p for p in planned if p.condition == "p9-X-five"]
+    for seat in range(5):  # 시드 1~5 동안 모델마다 다섯 자리를 한 번씩
+        assert len({[p.models[s.id] for s in p.config.agents][seat] for p in xs}) == 5
+
+
+def test_paid_experiment_needs_paid_flag_and_budget(tmp_path, paid_fake, capsys):
+    exp = _write_paid_exp(tmp_path)
+    runs = tmp_path / "runs"
+    assert experiment.main([str(exp), "--runs-dir", str(runs)]) == 1
+    assert "--paid" in capsys.readouterr().out
+    assert experiment.main([str(exp), "--runs-dir", str(runs), "--paid"]) == 1
+    assert "--budget-usd" in capsys.readouterr().out
+    assert not list(runs.glob("*.db")) and not paid_fake.asked  # 기록도 호출도 없다
+
+
+def test_paid_experiment_needs_api_key(tmp_path, paid_fake, monkeypatch, capsys):
+    def no_key(*a, **kw):
+        raise llm.PaidCallNotAllowed("OPENROUTER_API_KEY 가 없습니다")
+
+    monkeypatch.setattr(llm, "load_api_key", no_key)
+    exp = _write_paid_exp(tmp_path)
+    assert experiment.main([str(exp), "--runs-dir", str(tmp_path / "runs"), "--paid", "--budget-usd", "1"]) == 1
+    assert "OPENROUTER_API_KEY" in capsys.readouterr().out and not paid_fake.asked
+
+
+def test_paid_experiment_runs_seed_first_and_counts_spent_money(tmp_path, paid_fake, capsys):
+    exp = _write_paid_exp(tmp_path)
+    runs = tmp_path / "runs"
+    assert experiment.main([str(exp), "--runs-dir", str(runs), "--paid", "--budget-usd", "5"]) == 0
+    out = capsys.readouterr().out
+    order = [line.split(") ", 1)[1].split(" ·")[0] for line in out.splitlines() if line.startswith("▶")]
+    assert order == ["p9-S-luna 시드 1", "p9-X-two 시드 1", "p9-S-luna 시드 2", "p9-X-two 시드 2"]
+    assert "상한 3 USD" in out  # 남은 예산이 넉넉하면 마을 상한 3 USD
+    spent = experiment.spent_usd(runs, {"p9"})
+    assert spent > 0
+    assert spent == pytest.approx(sum(c for (c,) in _all_costs(runs)))
+    assert experiment.spent_usd(runs, {"exp1"}) == 0  # 다른 실험 돈은 세지 않는다
+    # 예산을 이미 쓴 돈만큼으로 주면 새 시드는 시작하지 않는다
+    calls = len(paid_fake.asked)
+    assert experiment.main([str(exp), "--runs-dir", str(runs), "--paid", "--budget-usd", f"{spent:.12f}",
+                            "--seeds", "3"]) == 1
+    assert "전체 예산" in capsys.readouterr().out and len(paid_fake.asked) == calls
+
+
+def _all_costs(runs):
+    out = []
+    for db in runs.glob("*.db"):
+        conn = sqlite3.connect(db)
+        out += conn.execute("SELECT cost_usd FROM llm_calls").fetchall()
+        conn.close()
+    return out
+
+
+def test_paid_experiment_stops_everything_when_a_village_hits_its_cap(tmp_path, paid_fake, capsys):
+    exp = _write_paid_exp(tmp_path, days=3)
+    runs = tmp_path / "runs"
+    # 호출 1번이 약 0.00004 USD (입력 300·출력 20). 0.0002면 첫 마을 첫날 안에 걸린다
+    assert experiment.main([str(exp), "--runs-dir", str(runs), "--paid", "--budget-usd", "0.0002"]) == 1
+    out = capsys.readouterr().out
+    assert "비용 상한" in out and "상한 0.0002 USD" in out
+    dbs = list(runs.glob("*.db"))
+    assert len(dbs) == 1  # 다음 마을로 넘어가지 않았다
+    conn = sqlite3.connect(dbs[0])
+    assert conn.execute("SELECT status FROM runs").fetchone() == ("aborted_cost",)
+    conn.close()
+    # 상한을 넘긴 그 한 번까지 합쳐도 예산을 크게 넘지 않는다 (호출 1번 몫 안)
+    assert experiment.spent_usd(runs, {"p9"}) < 0.0002 + 0.0001

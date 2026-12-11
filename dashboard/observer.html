@@ -121,6 +121,7 @@ aside h2{font:22px Jua,sans-serif;margin:0 0 6px}
 {
 const DATA=/*__POND_DATA__*/null;
 const NAMES=["김사과","반하나","이멜론","최자두","신레몬"];
+const OLD=["만석","순자","영철","미란","동수"]; /* 2026-12-11 이름 바꾸기 전 기록(exp1·P9) 속 이름 */
 const COLS=[["#e5483d","#a82c24"],["#f5b52e","#b9801a"],["#7cc463","#4c8d3a"],["#8e55c4","#5f3589"],["#e9dc3c","#a99d1c"]];
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const $=id=>document.getElementById(id);
@@ -128,7 +129,7 @@ if(!DATA||!DATA.runs||!DATA.runs.length){$("stage").innerHTML='<div class="empty
 const AG=DATA.agents.slice(0,5);
 const F=AG.map((a,i)=>({id:a.id,orig:a.name,n:NAMES[i]||a.name,c:COLS[i%5][0],d:COLS[i%5][1]}));
 const idx=id=>F.findIndex(f=>f.id===id);
-const rename=t=>{let s=String(t??"");F.forEach(f=>{if(f.orig)s=s.split(f.orig).join(f.n)});return s};
+const rename=t=>{let s=String(t??"");F.forEach((f,i)=>{[f.orig,OLD[i]].forEach(o=>{if(o&&o!==f.n)s=s.split(o).join(f.n)})});return s};
 const ECO=DATA.economy||{start_money:20,fish_price:1,daily_cost:5};
 const shortModel=m=>String(m||"").split("/").pop().replace(/-flash-lite|-flash/,"");
 function villageName(r){const c=String(r.condition||"");const kind=c.split("-")[1];const ms=[...new Set(Object.values(r.models||{}))];
@@ -209,7 +210,7 @@ $("picks").onclick=e=>{const b=e.target.closest("[data-k]");if(b)openRun(runs[+b
 const made=String(DATA.made_at||"").slice(11,16);
 if(liveRun){$("liveTxt").innerHTML=`<b style="font-family:Jua">LIVE</b> ${esc(villageName(liveRun))} 시드 ${esc(liveRun.seed)} · ${liveRun.days.length}일째까지 · ${esc(made)} 기준`}
 else{$("rec").classList.add("off");$("liveTxt").textContent=`지금 도는 마을 없음 · ${made} 기준`}
-$("foot").textContent=`시뮬레이션에는 위치가 없어서, 어부가 광장·연못·집으로 옮겨 가는 건 하루 단계가 바뀌는 걸 보여 주는 장면 전환이에요. 말·잡은 수·돈·생각 숫자·순서는 기록 그대로예요. 말풍선 밑 판정은 틀린 말 판정기(claims) 기록이 있을 때만 보여요. 이름은 화면에서만 바꿨어요(기록 속 이름: ${F.map(f=>f.orig).join("·")}). 이 화면은 ${made}에 만든 것이라, 그 뒤 일은 다음 갱신 때 붙어요.`;
+$("foot").textContent=`시뮬레이션에는 위치가 없어서, 어부가 광장·연못·집으로 옮겨 가는 건 하루 단계가 바뀌는 걸 보여 주는 장면 전환이에요. 말·잡은 수·돈·생각 숫자·순서는 기록 그대로예요. 말풍선 밑 판정은 틀린 말 판정기(claims) 기록이 있을 때만 보여요. P9까지의 기록은 예전 이름(${OLD.join("·")})으로 돌았고, 화면에서는 새 이름으로 보여요. 이 화면은 ${made}에 만든 것이라, 그 뒤 일은 다음 갱신 때 붙어요.`;
 function openRun(r){run=r;document.querySelectorAll(".pk").forEach(b=>b.classList.toggle("on",runs[+b.dataset.k]===r));
  $("title").textContent=villageName(r)+" · 시드 "+r.seed;
  $("party").innerHTML=F.map((f,i)=>`<div class="card" id="c${i}" style="--c:${f.c}"><div class="top"><span class="av"></span><span class="nm">${esc(f.n)}</span></div><div class="md">${esc(shortModel((r.models||{})[f.id]))}</div><dl><dt>돈</dt><dd id="m${i}">–</dd><dt>오늘</dt><dd id="t${i}">–</dd><dt>생각 재고</dt><dd id="b${i}">?</dd></dl></div>`).join("");

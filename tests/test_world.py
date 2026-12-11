@@ -46,7 +46,19 @@ def test_base_yaml_matches_spec_numbers():
     assert config.economy.bankrupt_after_days == 3
     assert (config.days, config.seed) == (30, 1)
     assert [a.id for a in config.agents] == [f"agent_0{i}" for i in range(1, 6)]
-    assert [a.name for a in config.agents] == ["만석", "순자", "영철", "미란", "동수"]
+    assert [a.name for a in config.agents] == ["김사과", "반하나", "이멜론", "최자두", "신레몬"]
+
+
+def test_base_v1_keeps_old_names_and_same_rules_for_exp1_and_p9():
+    """이름 바꾸기 전 설정은 얼려 둔다: 이름만 예전 것이고 나머지(숫자·페르소나·LLM)는 지금 base와 같다."""
+    old = load_config(BASE_YAML.with_name("base_v1.yaml"))
+    new = load_config(BASE_YAML)
+    assert [a.name for a in old.agents] == ["만석", "순자", "영철", "미란", "동수"]
+    assert [(a.id, a.persona) for a in old.agents] == [(a.id, a.persona) for a in new.agents]
+    assert (old.pond, old.economy, old.days, old.seed) == (new.pond, new.economy, new.days, new.seed)
+    for name in ("exp1_controls", "exp1_mixed", "exp1_oneoff", "exp1_same", "p9_same", "p9_mixed"):
+        text = BASE_YAML.with_name(f"{name}.yaml").read_text(encoding="utf-8")
+        assert "base: base_v1.yaml" in text, name
 
 
 def test_world_starts_at_day_one_with_full_pond():

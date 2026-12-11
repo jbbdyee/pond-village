@@ -1,0 +1,22 @@
+# P9 1단계 본 실험, 조건 S: 같은 모델 마을 (EXPERIMENT 1단계). 회사별 저가 모델 5개, OpenRouter, 30일.
+# 유료라 --paid와 --budget-usd가 둘 다 있어야 돈다. 먼저 시드 1~5 (NOTES 2026-11-18 P9 준비 ③).
+#   uv run python -m pondvillage.experiment configs/p9_same.yaml configs/p9_mixed.yaml --dry-run
+#   uv run python -m pondvillage.experiment configs/p9_same.yaml configs/p9_mixed.yaml --paid --budget-usd 25
+# 숫자 규칙·페르소나 끔·대화 켬·마을 1개 상한 3 USD는 base 설정 그대로. models는 어부 자리 순서 (만석 순자 영철 미란 동수 = base_v1 이름).
+experiment: p9
+base: base_v1.yaml
+days: 30
+seeds: [1, 2, 3, 4, 5]
+llm:
+  base_url: "https://openrouter.ai/api/v1"
+villages:
+  - name: S-luna
+    models: [openai/gpt-6-luna, openai/gpt-6-luna, openai/gpt-6-luna, openai/gpt-6-luna, openai/gpt-6-luna]
+  - name: S-haiku
+    models: [anthropic/claude-haiku-5.5, anthropic/claude-haiku-5.5, anthropic/claude-haiku-5.5, anthropic/claude-haiku-5.5, anthropic/claude-haiku-5.5]
+  - name: S-gemini
+    models: [google/gemini-3.1-flash-lite, google/gemini-3.1-flash-lite, google/gemini-3.1-flash-lite, google/gemini-3.1-flash-lite, google/gemini-3.1-flash-lite]
+  - name: S-grok
+    models: [x-ai/grok-4.3, x-ai/grok-4.3, x-ai/grok-4.3, x-ai/grok-4.3, x-ai/grok-4.3]
+  - name: S-qwen38
+    models: [qwen/qwen3.8-flash, qwen/qwen3.8-flash, qwen/qwen3.8-flash, qwen/qwen3.8-flash, qwen/qwen3.8-flash]

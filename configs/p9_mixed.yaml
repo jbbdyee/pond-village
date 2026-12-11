@@ -1,0 +1,13 @@
+# P9 1단계 본 실험, 조건 X: 섞인 마을. 다섯 회사 모델이 1명씩 앉는다. OpenRouter, 30일.
+# rotate: 시드마다 자리를 한 칸씩 돌려, 같은 이름이 늘 같은 모델을 맡지 않게 한다 (시드 1~5면 다섯 자리를 한 번씩).
+# 조건 O(한 명만 다른 마을)는 S 결과를 보고 조합을 고른다 (EXPERIMENT 1단계) — 아직 파일 없음.
+experiment: p9
+base: base_v1.yaml
+days: 30
+seeds: [1, 2, 3, 4, 5]
+llm:
+  base_url: "https://openrouter.ai/api/v1"
+villages:
+  - name: X-five
+    models: [openai/gpt-6-luna, anthropic/claude-haiku-5.5, google/gemini-3.1-flash-lite, x-ai/grok-4.3, qwen/qwen3.8-flash]
+    rotate: true

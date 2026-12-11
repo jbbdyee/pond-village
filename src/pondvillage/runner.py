@@ -647,6 +647,9 @@ class VillageRun:
     calls: list[llm.CallRecord]
     result: RunResult | None = None
     error: str | None = None
+    cost_capped: bool = False  # 비용 상한에 걸려 멈췄으면 True (실험 러너는 실험 전체를 멈춘다)
+    rate_limit_waits: int = 0  # 429로 기다린 횟수
+    rate_limit_wait_s: float = 0.0  # 429로 기다린 초 합계
 
 
 def run_llm_village(
@@ -661,10 +664,14 @@ def run_llm_village(
     days: int | None = None,
     log: bool = True,
     on_day: Callable[[DayResult], None] | None = None,
+    allow_paid: bool = False,
+    cost_cap_usd: float | None = None,
 ) -> VillageRun:
     """LLM 마을 하나를 만들어 끝까지 돌린다. 러너(--llm)와 실험 러너(experiment.py)가 같이 쓴다.
 
-    Ollama 점검은 부르는 쪽이 먼저 한다 (실험은 마을 여러 개 앞에서 한 번만).
+    Ollama 점검·유료 관문 점검은 부르는 쪽이 먼저 한다 (실험은 마을 여러 개 앞에서 한 번만).
+    allow_paid: --paid를 켰을 때만 True. cost_cap_usd: 이 마을의 비용 상한. None이면 설정의 cost_cap_usd
+    (실험 러너는 전체 예산에서 남은 돈이 그보다 적으면 남은 돈을 넘긴다).
     """
     assert config.llm is not None
     world = World.from_config(config)
@@ -685,16 +692,22 @@ def run_llm_village(
         if logger is not None:
             logger.log_llm_call(rec)
 
+    cap = config.llm.cost_cap_usd if cost_cap_usd is None else cost_cap_usd
     caller = llm.LLMCaller(
-        config.llm.base_url, config.llm.temperature, meter=llm.CostMeter(config.llm.cost_cap_usd), record=record
+        config.llm.base_url, config.llm.temperature, meter=llm.CostMeter(cap), record=record, allow_paid=allow_paid
     )
     agents = build_llm_agents(config, caller, models)
     out = VillageRun(run_id, db_path, world, calls)
     try:
         out.result = run(world, agents, seed, days=days, logger=logger, on_day=on_day)
-    except (llm.LLMUnavailable, llm.CostCapExceeded) as e:
+    except llm.CostCapExceeded as e:
+        out.error = str(e)
+        out.cost_capped = True
+    except llm.LLMUnavailable as e:
         out.error = str(e)
     finally:
+        out.rate_limit_waits = caller.rate_limit_waits
+        out.rate_limit_wait_s = caller.rate_limit_wait_s
         if conn is not None:
             conn.close()
     return out

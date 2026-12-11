@@ -2,7 +2,7 @@
 # rotate: 시드마다 자리를 한 칸씩 돌려, 같은 이름이 늘 같은 모델을 맡지 않게 한다.
 #   시드 1 q g q g q → 시드 2 q q g q g → 시드 3 g q q g q
 experiment: exp1
-base: base.yaml
+base: base_v1.yaml
 days: 10
 seeds: [1, 2, 3]
 villages:

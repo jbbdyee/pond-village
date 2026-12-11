@@ -58,7 +58,7 @@ def test_name_only_when_persona_disabled():
     agents = build_llm_agents(CONFIG, caller, {s.id: "qwen2.5:7b" for s in CONFIG.agents})
     agents["agent_01"].decide_fish(obs())
     text = user_text(caller)
-    assert "만석" in text
+    assert "김사과" in text
     assert "식구" not in text  # 성격 문구가 들어가지 않는다
 
 
