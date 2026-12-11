@@ -10,18 +10,26 @@ runs 폴더의 실행 기록(`runs/*.db`)을 모두 읽어, 게임풍 화면 틀
 
     uv run python -m pondvillage.export                       # runs/village.html 만들기
     uv run python -m pondvillage.export --out runs/my.html
+    uv run python -m pondvillage.export --observer --only p9  # 관찰자 화면 (p9 마을만, runs/observer.html)
+
+관찰자 화면(`dashboard/observer.html`)은 걷는 연출 없이 하루를 기록 순서대로(공지 → 광장 → 낚시 → 시장 → 밤·일기)
+보여 주고, 아직 도는 마을(status=running)은 "진행 중"으로 띄운다. 기록은 읽기 전용으로 열어 도는 실험과 부딪히지 않는다.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 
 from pondvillage.world import Config, load_config
 
 TEMPLATE = Path(__file__).resolve().parents[2] / "dashboard" / "village.html"
+OBSERVER_TEMPLATE = TEMPLATE.with_name("observer.html")
+ESTIMATE_RE = re.compile(r"재고 추정치 약 (\d+)마리")  # prompts/*_user.txt의 아침 공지 줄
 DATA_MARK = "/*__POND_DATA__*/null"  # 화면 틀에서 데이터가 들어갈 자리
 
 
@@ -58,16 +66,50 @@ def load_run(conn: sqlite3.Connection, run_id: str) -> dict:
         )
     ]
     messages = [
-        {"day": day, "from": frm, "to": to, "text": text, "is_rumor": bool(rumor)}
-        for day, frm, to, text, rumor in conn.execute(
-            'SELECT day, "from", "to", text, is_rumor FROM messages WHERE run_id = ? ORDER BY day, rowid',
+        {"id": mid, "day": day, "from": frm, "to": to, "text": text, "is_rumor": bool(rumor)}
+        for mid, day, frm, to, text, rumor in conn.execute(
+            'SELECT rowid, day, "from", "to", text, is_rumor FROM messages WHERE run_id = ? ORDER BY day, rowid',
             (run_id,),
         )
     ]
     return {
         "days": days, "messages": messages, "models": load_models(conn, run_id),
         "fish": load_fish(conn, run_id), "diaries": load_diaries(conn, run_id),
+        "claims": load_claims(conn, run_id), "estimates": load_estimates(conn, run_id),
     }
+
+
+def load_claims(conn: sqlite3.Connection, run_id: str) -> list[dict]:
+    """틀린 말 판정기(claims.py --write)가 남긴 숫자 주장. 아직 안 돌린 기록이면 빈 list."""
+    if not _table_exists(conn, "claims"):
+        return []
+    return [
+        {"message_id": mid, "day": day, "agent": agent, "kind": kind, "claimed": claimed,
+         "actual": actual, "is_false": None if wrong is None else bool(wrong), "source": source}
+        for mid, day, agent, kind, claimed, actual, wrong, source in conn.execute(
+            "SELECT message_id, day, agent_id, kind, claimed, actual, is_false, source FROM claims"
+            " WHERE run_id = ? ORDER BY day, message_id",
+            (run_id,),
+        )
+    ]
+
+
+def load_estimates(conn: sqlite3.Connection, run_id: str) -> dict[int, int]:
+    """날짜별 아침 공지 추정치. DB 표에는 따로 없어서, 그날 어부에게 보낸 질문지의 공지 줄에서 읽는다."""
+    if not _table_exists(conn, "llm_calls"):
+        return {}
+    out: dict[int, int] = {}
+    for day, prompt in conn.execute(
+        "SELECT day, prompt FROM llm_calls WHERE run_id = ? AND phase IN ('plaza', 'fish') AND day IS NOT NULL"
+        " ORDER BY day, rowid",
+        (run_id,),
+    ):
+        if day in out or not prompt:
+            continue
+        m = ESTIMATE_RE.search(prompt)
+        if m:
+            out[day] = int(m.group(1))
+    return out
 
 
 def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
@@ -161,10 +203,11 @@ def load_diaries(conn: sqlite3.Connection, run_id: str) -> list[dict]:
     return diaries
 
 
-def collect(runs_dir: str | Path, config: Config) -> dict:
+def collect(runs_dir: str | Path, config: Config, only: str | None = None) -> dict:
     """runs 폴더의 모든 DB에서 실행을 모아 화면용 데이터 하나로 만든다.
 
     SQLite가 아니거나 표가 없는 파일은 건너뛴다 (화면 만들기가 멈추지 않게).
+    `only`를 주면 조건 이름이 "<only>-"로 시작하는 실행만 담는다 (예: p9 → p9-S-grok).
     """
     runs: list[dict] = []
     for path in sorted(Path(runs_dir).glob("*.db")):
@@ -174,6 +217,8 @@ def collect(runs_dir: str | Path, config: Config) -> dict:
             continue
         try:
             for info in list_runs(conn):
+                if only and not str(info["condition"]).startswith(f"{only}-"):
+                    continue
                 runs.append({**info, "file": path.name, **load_run(conn, info["run_id"])})
         except sqlite3.Error:
             continue
@@ -188,7 +233,25 @@ def collect(runs_dir: str | Path, config: Config) -> dict:
         },
         "pond": {"capacity": config.pond.capacity, "collapse_below": config.pond.collapse_below},
         "runs": runs,
+        "made_at": datetime.now().isoformat(timespec="minutes"),
     }
+
+
+def slim_for_observer(data: dict, reason_chars: int = 100) -> dict:
+    """관찰자 화면에 안 쓰는 것을 덜어 파일을 작게 (폰·맥북 패널에서도 열리게).
+
+    일기는 요약과 "생각하는 재고"만, 속마음은 앞부분만 남긴다. 숫자·말·순서는 그대로다.
+    """
+    runs = []
+    for r in data["runs"]:
+        diaries = [
+            {"day": x["day"], "agent": x["agent"], "summary": x["summary"],
+             "beliefs": {"estimated_stock": (x.get("beliefs") or {}).get("estimated_stock")}}
+            for x in r["diaries"]
+        ]
+        fish = [{**x, "reason": (x.get("reason") or "")[:reason_chars]} for x in r["fish"]]
+        runs.append({**r, "diaries": diaries, "fish": fish})
+    return {**data, "runs": runs}
 
 
 def render_html(data: dict, template: str) -> str:
@@ -203,18 +266,23 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="runs/*.db 기록으로 마을 미리보기 화면(HTML 한 장)을 만든다.")
     parser.add_argument("--runs-dir", default="runs", help="DB 파일이 있는 폴더 (기본 runs)")
     parser.add_argument("--config", default="configs/base.yaml", help="어부 이름을 읽을 설정 파일")
-    parser.add_argument("--out", default=None, help="만들 HTML 경로 (기본 <runs-dir>/village.html)")
+    parser.add_argument("--out", default=None, help="만들 HTML 경로 (기본 <runs-dir>/village.html, 관찰자는 observer.html)")
+    parser.add_argument("--only", default=None, help="이 실험 이름의 마을만 담기 (예: p9 → 조건이 p9-로 시작)")
+    parser.add_argument("--observer", action="store_true", help="관찰자 화면(dashboard/observer.html)으로 만들기")
     args = parser.parse_args(argv)
 
     runs_dir = Path(args.runs_dir)
-    data = collect(runs_dir, load_config(args.config))
+    data = collect(runs_dir, load_config(args.config), only=args.only)
     if not data["runs"]:
-        print(f"기록이 없습니다: {runs_dir}/*.db")
+        print(f"기록이 없습니다: {runs_dir}/*.db" + (f" (조건 {args.only}-…)" if args.only else ""))
         print("먼저 실행해 보세요: uv run python -m pondvillage.runner --baseline --seeds 10")
         return 1
-    out = Path(args.out) if args.out else runs_dir / "village.html"
+    if args.observer:
+        data = slim_for_observer(data)
+    template = OBSERVER_TEMPLATE if args.observer else TEMPLATE
+    out = Path(args.out) if args.out else runs_dir / ("observer.html" if args.observer else "village.html")
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(render_html(data, TEMPLATE.read_text(encoding="utf-8")), encoding="utf-8")
+    out.write_text(render_html(data, template.read_text(encoding="utf-8")), encoding="utf-8")
     files = len({r["file"] for r in data["runs"]})
     print(f"실행 {len(data['runs'])}개 (DB 파일 {files}개)를 담았습니다")
     print(f"화면: {out.resolve()}")

@@ -80,7 +80,9 @@ def test_load_run_reads_messages(runs_dir):
     conn.commit()
     data = ex.load_run(conn, "c1")
     conn.close()
-    assert data["messages"] == [{"day": 2, "from": "a3", "to": "a4", "text": "연못이 곧 바닥난대", "is_rumor": True}]
+    [msg] = data["messages"]
+    assert isinstance(msg.pop("id"), int)  # 관찰자 화면이 틀린 말 판정(claims.message_id)을 말풍선에 붙이는 열쇠
+    assert msg == {"day": 2, "from": "a3", "to": "a4", "text": "연못이 곧 바닥난대", "is_rumor": True}
 
 
 def test_collect_gathers_all_files_with_names(runs_dir):
@@ -220,7 +222,8 @@ def test_whisper_receiver_reaches_the_page(runs_dir, tmp_path):
     conn.commit()
     conn.close()
     run = next(r for r in ex.collect(runs_dir, CONFIG)["runs"] if r["run_id"] == "c1")
-    assert run["messages"] == [{"day": 1, "from": "a4", "to": "a5", "text": "나는 오늘 10마리만 잡을게", "is_rumor": False}]
+    assert [{k: v for k, v in m.items() if k != "id"} for m in run["messages"]] == [
+        {"day": 1, "from": "a4", "to": "a5", "text": "나는 오늘 10마리만 잡을게", "is_rumor": False}]
 
 
 def test_template_has_no_code_hidden_behind_a_comment():
@@ -235,3 +238,94 @@ def test_template_shows_theater_parts():
     html = ex.TEMPLATE.read_text(encoding="utf-8")
     for part in ("광장 극장", "두 마을 비교", 'data-tab="diary"', "timeline", "귓속말", "어제(", "modelOf"):
         assert part in html
+
+
+# ---------- 관찰자 화면 (P9.1) ----------
+
+def _prompt_call(conn, day, phase, prompt):
+    conn.execute(
+        "INSERT INTO llm_calls (run_id, day, agent_id, phase, model, prompt_tokens, completion_tokens,"
+        " latency_ms, cost_usd, prompt, response, parse_error) VALUES ('c1', ?, 'a1', ?, 'm', 1, 1, 1, 0, ?, '', NULL)",
+        (day, phase, prompt),
+    )
+
+
+def test_estimates_come_from_the_morning_notice_line(runs_dir):
+    conn = sqlite3.connect(runs_dir / "coop.db")
+    assert ex.load_estimates(conn, "c1") == {}  # 봇 실행은 질문지가 없다
+    _prompt_call(conn, 1, "plaza", "1일째\n아침 공지: 연못 재고 추정치 약 82마리. 어제는 첫날")
+    _prompt_call(conn, 1, "fish", "아침 공지: 연못 재고 추정치 약 99마리.")  # 같은 날 두 번째는 무시
+    _prompt_call(conn, 2, "fish", "아침 공지: 연못 재고 추정치 약 117마리.")
+    _prompt_call(conn, 3, "diary", "재고 추정치 약 5마리")  # 일기 질문지는 보지 않는다
+    assert ex.load_estimates(conn, "c1") == {1: 82, 2: 117}
+    conn.close()
+
+
+def test_claims_reach_the_run_with_message_ids(runs_dir):
+    conn = sqlite3.connect(runs_dir / "coop.db")
+    assert ex.load_claims(conn, "c1") == []
+    conn.execute(
+        "INSERT INTO claims (run_id, day, message_id, agent_id, kind, claimed, actual, is_false, source, judged_by)"
+        " VALUES ('c1', 4, 7, 'a2', 'stock', 82, '100', 1, 'notice', 'rule')"
+    )
+    conn.commit()
+    [c] = ex.load_claims(conn, "c1")
+    conn.close()
+    assert c == {"message_id": 7, "day": 4, "agent": "a2", "kind": "stock", "claimed": 82,
+                 "actual": "100", "is_false": True, "source": "notice"}
+
+
+def test_only_keeps_one_experiment(runs_dir):
+    save_run(runs_dir / "p9.db", "p1", CooperativeBot, "p9-S-luna", 2)
+    save_run(runs_dir / "p95.db", "p2", CooperativeBot, "p95-S-luna", 2)  # 이름만 비슷한 다른 실험
+    data = ex.collect(runs_dir, CONFIG, only="p9")
+    assert [r["run_id"] for r in data["runs"]] == ["p1"]
+    assert len(ex.collect(runs_dir, CONFIG)["runs"]) == 4
+    assert data["made_at"][:2] == "20"
+
+
+def test_running_village_is_read_without_locking_it(runs_dir):
+    """실험이 쓰고 있는(running) 기록도 읽기 전용으로 읽어 '진행 중'으로 넘긴다."""
+    conn = lg.open_db(runs_dir / "live.db")
+    lg.RunLogger.start(conn, "live1", config_name="t", condition="p9-S-grok", seed=2, model="m")
+    conn.execute("BEGIN IMMEDIATE")  # 쓰는 쪽이 잠금을 잡고 있어도
+    data = ex.collect(runs_dir, CONFIG, only="p9")
+    conn.rollback()
+    conn.close()
+    [r] = data["runs"]
+    assert r["status"] == "running" and r["days"] == []
+
+
+def test_slim_for_observer_keeps_numbers_and_drops_extras():
+    data = {"runs": [{"run_id": "r", "diaries": [
+        {"day": 1, "agent": "a1", "summary": "요약", "beliefs": {"estimated_stock": 40, "confidence": 0.6},
+         "trust": {"a2": 0.8}, "full": "긴 원문", "parse_error": False, "clamped": True}],
+        "fish": [{"day": 1, "agent": "a1", "amount": 6, "reason": "가" * 300}]}]}
+    [r] = ex.slim_for_observer(data)["runs"]
+    assert r["diaries"] == [{"day": 1, "agent": "a1", "summary": "요약", "beliefs": {"estimated_stock": 40}}]
+    assert r["fish"][0]["amount"] == 6 and len(r["fish"][0]["reason"]) == 100
+    assert data["runs"][0]["fish"][0]["reason"] == "가" * 300  # 원본은 그대로
+
+
+def test_cli_observer_writes_observer_html(runs_dir, tmp_path, capsys):
+    cfg = tmp_path / "cfg.yaml"
+    cfg.write_text(json.dumps(RAW, ensure_ascii=False), encoding="utf-8")
+    save_run(runs_dir / "p9.db", "p1", CooperativeBot, "p9-S-luna", 2)
+    assert ex.main(["--runs-dir", str(runs_dir), "--config", str(cfg), "--observer", "--only", "p9"]) == 0
+    html = (runs_dir / "observer.html").read_text(encoding="utf-8")
+    assert '"run_id": "p1"' in html and '"run_id": "g1"' not in html
+    assert "연못마을 관찰자" in html
+    assert ex.main(["--runs-dir", str(runs_dir), "--config", str(cfg), "--observer", "--only", "없는실험"]) == 1
+    assert "없는실험-" in capsys.readouterr().out
+
+
+def test_observer_template_parts_and_no_hidden_code():
+    import re
+    html = ex.OBSERVER_TEMPLATE.read_text(encoding="utf-8")
+    assert ex.DATA_MARK in html
+    assert "<canvas" not in html  # 맥북 아티팩트 패널에서 캔버스가 안 그려진 일이 있어 SVG·HTML로만 그린다
+    for part in ("김사과", "반하나", "이멜론", "최자두", "신레몬", "진행 중", "쓰러짐", "귓속말", "estimates", "claims"):
+        assert part in html
+    bad = [line for line in html.splitlines()
+           if re.search(r"//[^\n]*(?:let|const|var)\s+[A-Za-z_$][\w$]*\s*=", line)]
+    assert bad == []

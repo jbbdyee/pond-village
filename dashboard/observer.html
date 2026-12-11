@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>연못마을 관찰자</title>
+<meta name="claude:search" content="연못마을 실험을 게임 장면처럼 구경하는 관찰자 화면. 어부 다섯 명이 광장에서 말하고 연못에서 낚시하고 밤에 일기를 쓰는 하루를 실제 기록 순서대로 재생한다. 마을 고르기, 날짜 막대, 어부 카드, 마을 소식 목록이 있는 귀여운 마을 일러스트 화면.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jua&family=Gowun+Dodum&display=swap">
+<style>
+/* VOICE occasion: 아늑한 게임 화면, 구경하는 재미
+   IDEA 작은 마을을 위에서 내려다보는 관찰 창 (움직임은 하루 단계 전환, 숫자·말은 기록)
+   PICTURE 연못·광장·집이 있는 마을 일러스트, 과일 모자 어부 다섯 명
+   COLOUR 풀 초록, 연못 파랑, 나무 갈색 테두리, 과일색 다섯
+   TYPE Jua(제목·숫자) + Gowun Dodum(본문)
+   LAYOUT 노트북: 장면 + 소식 / 폰: 장면 → 카드 → 소식 */
+:root{color-scheme:light;--bg:#f7efe1;--ink:#4a3122;--wood:#8a5a3b;--wood2:#c98f5e;--paper:#fffaf0;--line:#e7d3b6;--muted:#7d6553;--red:#c9382c;--ok:#2f8a50}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg) radial-gradient(circle,#efe0c6 1.5px,transparent 2px) 0 0/22px 22px;color:var(--ink);font:16px/1.55 "Gowun Dodum",system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:0 auto;padding:14px max(16px,2vw) 40px}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;margin-bottom:10px}
+h1{font:400 clamp(26px,3.4vw,38px)/1.05 Jua,sans-serif;margin:0}
+.plaque{background:var(--wood);color:#fff4e2;border-radius:12px;padding:4px 14px;box-shadow:inset 0 -3px 0 #6b412a;font:20px Jua,sans-serif}
+.live{margin-left:auto;display:flex;align-items:center;gap:8px;background:var(--paper);border:2px solid var(--line);border-radius:999px;padding:4px 14px;font-size:14px}
+.rec{width:9px;height:9px;border-radius:50%;background:#e9534a;animation:blink 1.2s infinite}
+.rec.off{background:#b9a99a;animation:none}
+@keyframes blink{50%{opacity:.25}}
+.picks{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
+.pk{font:14px Jua,sans-serif;border:2px solid var(--line);background:var(--paper);color:var(--ink);border-radius:999px;padding:3px 11px;cursor:pointer;min-height:32px}
+.pk.on{background:var(--wood);border-color:var(--wood);color:#fff}
+.pk .st{font-family:"Gowun Dodum",sans-serif;font-size:12px;opacity:.85}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px}
+@media(max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}}
+.frame{background:var(--wood);border-radius:26px;padding:8px;box-shadow:inset 0 -5px 0 #6b412a,0 6px 0 #d8c3a3}
+.stage{position:relative;aspect-ratio:1000/600;border-radius:20px;overflow:hidden}
+.stage svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+.f{transition:transform 1.5s cubic-bezier(.45,0,.3,1)}
+.f .rod{opacity:0;transition:opacity .3s}
+.f.fishing .rod{opacity:1}
+.f.talk .bodyg{animation:hop .4s ease-in-out infinite alternate}
+.f.gone{opacity:.35;filter:grayscale(1)}
+@keyframes hop{to{transform:translateY(-4px)}}
+.fishy{animation:swim var(--d) ease-in-out infinite alternate;transition:opacity .7s}
+.fishy.gone{opacity:0}
+@keyframes swim{from{transform:translateX(-18px)}to{transform:translateX(18px)}}
+#night{transition:opacity 1.6s}
+.win{transition:fill 1.2s}
+.ov{position:absolute;inset:0;pointer-events:none}
+.bub{position:absolute;width:min(300px,38%);background:#fff;border:3px solid var(--ink);border-radius:18px;padding:8px 12px 9px;font-size:clamp(12px,1.35vw,15px);line-height:1.45;transform:translate(-50%,0) scale(.7);transform-origin:50% 0;opacity:0;transition:transform .25s,opacity .25s;box-shadow:0 4px 0 #0002}
+.bub::after{content:"";position:absolute;left:var(--tail,50%);top:-11px;width:16px;height:16px;background:#fff;border:3px solid var(--ink);border-bottom:0;border-right:0;transform:translateX(-50%) rotate(45deg)}
+.bub.whisper{border-style:dashed;background:#f6f0ff}
+.bub.whisper::after{background:#f6f0ff;border-style:dashed}
+.bub.show{opacity:1;transform:translate(-50%,0) scale(1)}
+.bub .who{font-family:Jua,sans-serif;font-size:1.05em}
+.bub .chk{display:block;margin-top:5px;font-size:.85em;color:var(--red)}
+.bub .chk.ok{color:var(--ok)}
+.think{position:absolute;transform:translate(-50%,-100%);background:#fff;border:2.5px solid #9b7b62;border-radius:16px;padding:1px 9px;font:clamp(11px,1.3vw,15px) Jua,sans-serif;white-space:nowrap;opacity:0;transition:opacity .5s}
+.think.show{opacity:1}
+.think.off{border-color:var(--red);color:var(--red)}
+.pop{position:absolute;transform:translate(-50%,-100%);font:clamp(13px,1.7vw,20px) Jua,sans-serif;color:#fff;-webkit-text-stroke:5px var(--ink);paint-order:stroke fill;animation:up 1.7s forwards;white-space:nowrap}
+@keyframes up{0%{opacity:0;translate:0 8px}15%{opacity:1;translate:0 0}100%{opacity:0;translate:0 -50px}}
+.phase{position:absolute;left:2%;top:3.5%;background:var(--paper);border:3px solid var(--ink);border-radius:999px;padding:3px 14px;font:clamp(13px,1.6vw,19px) Jua,sans-serif;box-shadow:0 3px 0 #0002}
+.meter{position:absolute;right:2%;top:3.5%;width:min(230px,32%);background:var(--paper);border:3px solid var(--ink);border-radius:14px;padding:5px 10px;font:clamp(12px,1.4vw,16px) Jua,sans-serif;box-shadow:0 3px 0 #0002}
+.meter .bar{height:12px;border-radius:6px;background:#d9eef6;margin-top:3px;overflow:hidden;border:2px solid #2f6f8f}
+.meter .bar i{display:block;height:100%;background:linear-gradient(#7fd0f0,#3aa0d0);transition:width .8s}
+.meter small{color:var(--muted);font-family:"Gowun Dodum",sans-serif;font-size:.78em}
+.ctl{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+.btn{font:16px Jua,sans-serif;border:none;background:var(--wood2);color:#fff;border-radius:12px;padding:7px 14px;box-shadow:inset 0 -3px 0 #a0683f;cursor:pointer;min-height:40px}
+.btn:active{box-shadow:none;transform:translateY(2px)}
+.btn.on{background:var(--wood)}
+.days{display:flex;gap:3px;flex:1;min-width:220px;align-items:flex-end;height:44px}
+.days button{flex:1;border:0;padding:0;border-radius:6px 6px 3px 3px;background:#ffb27a;cursor:pointer;min-height:4px}
+.days button.cur{background:var(--wood);outline:3px solid var(--wood);outline-offset:2px}
+.days button.bad{background:#b9a99a}
+.party{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin-top:12px}
+@media(max-width:640px){.party{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.card{background:var(--paper);border:3px solid var(--line);border-radius:16px;padding:8px 10px;transition:border-color .3s,transform .3s}
+.card.talk{border-color:var(--c);transform:translateY(-3px)}
+.card.gone{opacity:.55}
+.card .top{display:flex;align-items:center;gap:7px}
+.card .av{width:26px;height:26px;border-radius:50%;background:var(--c);border:2.5px solid var(--ink);flex:none}
+.card .nm{font:17px Jua,sans-serif}
+.card .md{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.card dl{display:grid;grid-template-columns:auto 1fr;gap:0 8px;margin:4px 0 0;font-size:14px}
+.card dt{color:var(--muted)}
+.card dd{margin:0;text-align:right;font-family:Jua,sans-serif;font-size:15px;white-space:nowrap}
+.card dd.off{color:var(--red)}
+aside{background:var(--paper);border:3px solid var(--line);border-radius:22px;padding:12px 14px;display:flex;flex-direction:column;max-height:780px}
+aside h2{font:22px Jua,sans-serif;margin:0 0 6px}
+.feed{flex:1;overflow:auto;font-size:14.5px;min-height:200px}
+.feed div{display:grid;grid-template-columns:44px 1fr;gap:8px;padding:7px 0;border-bottom:2px dotted var(--line);animation:fade .4s}
+@keyframes fade{from{opacity:0;translate:0 6px}}
+.feed .tg{font:13px Jua,sans-serif;text-align:center;border-radius:8px;padding:1px 0;height:fit-content;color:#fff}
+.feed b{font-family:Jua,sans-serif;font-weight:400}
+.foot{font-size:13.5px;color:var(--muted);margin-top:14px;max-width:90ch}
+.empty{padding:40px;text-align:center;font:20px Jua,sans-serif}
+@media (prefers-reduced-motion:reduce){.fishy,.f.talk .bodyg,.rec{animation:none}}
+</style></head><body><main>
+<header>
+ <h1 id="title">연못마을</h1><span class="plaque" id="plaque">–</span>
+ <span class="live"><span class="rec" id="rec"></span><span id="liveTxt"></span></span>
+</header>
+<nav class="picks" id="picks" aria-label="마을 고르기"></nav>
+<div class="grid">
+ <section>
+  <div class="frame"><div class="stage" id="stage">
+   <svg viewBox="0 0 1000 600" id="svg" aria-label="마을 장면"></svg>
+   <div class="ov" id="ov"></div>
+   <div class="phase" id="phase">–</div>
+   <div class="meter"><span id="mtxt">연못 실제 재고</span><div class="bar"><i id="mbar"></i></div><small id="msub"></small></div>
+  </div></div>
+  <div class="ctl">
+   <button class="btn" id="play" type="button">❚❚ 멈춤</button><button class="btn" id="again" type="button">이 날 처음부터</button>
+   <button class="btn on" data-s="1" type="button">1배</button><button class="btn" data-s="2" type="button">2배</button><button class="btn" data-s="4" type="button">4배</button>
+   <div class="days" id="days" aria-label="날짜 고르기 (막대 높이 = 그날 잡은 수)"></div>
+  </div>
+  <div class="party" id="party"></div>
+ </section>
+ <aside><h2>마을 소식</h2><div class="feed" id="feed"></div></aside>
+</div>
+<p class="foot" id="foot"></p>
+</main>
+<script>
+{
+const DATA=/*__POND_DATA__*/null;
+const NAMES=["김사과","반하나","이멜론","최자두","신레몬"];
+const COLS=[["#e5483d","#a82c24"],["#f5b52e","#b9801a"],["#7cc463","#4c8d3a"],["#8e55c4","#5f3589"],["#e9dc3c","#a99d1c"]];
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const $=id=>document.getElementById(id);
+if(!DATA||!DATA.runs||!DATA.runs.length){$("stage").innerHTML='<div class="empty">아직 기록이 없어요</div>'}else{
+const AG=DATA.agents.slice(0,5);
+const F=AG.map((a,i)=>({id:a.id,orig:a.name,n:NAMES[i]||a.name,c:COLS[i%5][0],d:COLS[i%5][1]}));
+const idx=id=>F.findIndex(f=>f.id===id);
+const rename=t=>{let s=String(t??"");F.forEach(f=>{if(f.orig)s=s.split(f.orig).join(f.n)});return s};
+const ECO=DATA.economy||{start_money:20,fish_price:1,daily_cost:5};
+const shortModel=m=>String(m||"").split("/").pop().replace(/-flash-lite|-flash/,"");
+function villageName(r){const c=String(r.condition||"");const kind=c.split("-")[1];const ms=[...new Set(Object.values(r.models||{}))];
+ if(kind==="S"&&ms.length===1)return shortModel(ms[0])+" 마을";if(kind==="X")return"섞인 마을";if(kind==="O")return"한 명만 다른 마을";return c}
+function fate(r){const last=r.days[r.days.length-1];if(r.status==="running")return["진행 중","run"];
+ if(!last)return["기록 없음",""];if(last.collapsed)return["연못 무너짐","bad"];
+ if(last.agents.length&&last.agents.every(a=>!a.alive))return[`${last.day}일째 모두 쓰러짐`,"bad"];return[`${last.day}일 버팀`,"ok"]}
+// ---------- 장면 그리기 (한 번) ----------
+const svg=$("svg"),ov=$("ov");let s=7;const R=()=>(s=s*16807%2147483647)/2147483647;
+const HX=[110,295,500,705,890];
+const POS={plaza:[[330,232],[415,240],[500,244],[585,240],[670,232]],pond:[[262,372],[345,478],[500,500],[655,478],[738,372]],home:HX.map(x=>[x+58,566])};
+let g=`<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#bfe9ff"/><stop offset="1" stop-color="#e9f8ff"/></linearGradient>
+<linearGradient id="grass" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9fdc7c"/><stop offset="1" stop-color="#83cc66"/></linearGradient>
+<radialGradient id="water" cx=".42" cy=".38" r=".7"><stop offset="0" stop-color="#9fe2fa"/><stop offset="1" stop-color="#3f9fd6"/></radialGradient>
+<radialGradient id="mud" cx=".5" cy=".5" r=".6"><stop offset="0" stop-color="#d9c08a"/><stop offset="1" stop-color="#a98552"/></radialGradient>
+<g id="fishS"><path d="M-9 0 Q0 -7 9 0 Q0 7 -9 0Z"/><path d="M-8 0 L-15 -5 L-15 5Z"/></g>
+<g id="tree"><ellipse cx="0" cy="4" rx="26" ry="7" fill="#0002"/><rect x="-5" y="-22" width="10" height="26" rx="3" fill="#8a5a3b"/><circle cx="0" cy="-42" r="28" fill="#5fb84a"/><circle cx="-12" cy="-50" r="16" fill="#79cc5e"/><circle cx="10" cy="-30" r="14" fill="#4ea43c"/></g>
+<g id="flower"><circle r="3.2" fill="#fff"/><circle r="1.4" fill="#ffd34d"/></g></defs>
+<rect width="1000" height="600" fill="url(#grass)"/><rect width="1000" height="92" fill="url(#sky)"/>
+<path d="M0 92 Q120 30 240 80 Q360 20 500 74 Q650 18 780 78 Q900 36 1000 70 V100 H0Z" fill="#b6e39a"/>
+<path d="M0 100 Q160 70 320 96 Q520 64 700 98 Q860 74 1000 96 V112 H0Z" fill="#9fdc7c"/>`;
+for(let k=0;k<70;k++){const x=R()*1000,y=120+R()*470;g+=`<path d="M${x-3} ${y} l1.5 -6 M${x} ${y} v-7 M${x+3} ${y} l-1.5 -6" stroke="#6fbf55" stroke-width="1.8" stroke-linecap="round"/>`}
+g+=`<path d="M60 214 H940 M80 214 V560 M920 214 V560 M500 470 V520" stroke="#ead9a6" stroke-width="22" stroke-linecap="round" fill="none"/>
+<ellipse cx="500" cy="222" rx="250" ry="52" fill="#f1e2b3"/><ellipse cx="500" cy="222" rx="250" ry="52" fill="none" stroke="#dcc58c" stroke-width="3" stroke-dasharray="2 9"/>`;
+for(let k=0;k<26;k++){let x,y;do{x=40+R()*920;y=130+R()*440}while(((x-500)/300)**2+((y-370)/150)**2<1||Math.abs(y-214)<40||y>520);g+=`<use href="#flower" x="${x}" y="${y}"/>`}
+g+=`<ellipse cx="500" cy="378" rx="268" ry="122" fill="#0001"/><ellipse cx="500" cy="370" rx="266" ry="118" fill="#e8d6a2"/>
+<ellipse cx="500" cy="370" rx="250" ry="106" fill="url(#mud)"/><ellipse id="pondw" cx="500" cy="370" rx="250" ry="106" fill="url(#water)" stroke="#2f6f8f" stroke-width="4" style="transition:opacity 1.5s"/>
+<ellipse cx="430" cy="330" rx="120" ry="30" fill="#fff" opacity=".18"/>
+<g fill="#5fb84a"><path d="M640 420 a20 14 0 1 1 1 0 l-8 -10z"/><path d="M330 410 a16 11 0 1 1 1 0 l-6 -8z"/><path d="M690 330 a14 10 0 1 1 1 0 l-6 -7z"/></g><circle cx="646" cy="410" r="5" fill="#ff9db0"/>
+<g stroke="#4c8d3a" stroke-width="4" stroke-linecap="round"><path d="M262 300 v-34 M272 304 v-44 M282 300 v-28"/><path d="M728 432 v-30 M738 436 v-40"/></g><g id="fishes"></g>
+<g transform="translate(500 150)"><rect x="-90" y="-4" width="8" height="48" fill="#6b412a"/><rect x="82" y="-4" width="8" height="48" fill="#6b412a"/>
+<rect x="-104" y="-54" width="208" height="60" rx="10" fill="#c98f5e" stroke="#4a3122" stroke-width="4"/><rect x="-96" y="-47" width="192" height="46" rx="6" fill="#fff4dc"/>
+<text x="0" y="-27" text-anchor="middle" font-family="Jua" font-size="17" fill="#4a3122">아침 공지</text><text x="0" y="-7" text-anchor="middle" font-family="Jua" font-size="18" fill="#c0392b" id="noticeT"></text></g>
+<g transform="translate(905 178)"><ellipse cx="0" cy="40" rx="70" ry="10" fill="#0002"/><rect x="-58" y="-6" width="116" height="46" rx="6" fill="#e8c08f" stroke="#4a3122" stroke-width="4"/>
+<path d="M-66 -10 h132 l-8 -30 h-116z" fill="#ff8a70" stroke="#4a3122" stroke-width="4"/><path d="M-41 -10 l4 -30 M-15 -10 l1 -30 M15 -10 l-1 -30 M41 -10 l-4 -30" stroke="#fff" stroke-width="9"/>
+<text x="0" y="26" text-anchor="middle" font-family="Jua" font-size="18" fill="#4a3122">시장</text></g>
+<use href="#tree" x="40" y="150"/><use href="#tree" x="960" y="290"/><use href="#tree" x="36" y="420"/><use href="#tree" x="190" y="135"/><use href="#tree" x="812" y="132"/>`;
+HX.forEach((x,i)=>{const c=(F[i]||{c:"#ccc"}).c;g+=`<g transform="translate(${x} 575)"><ellipse cx="0" cy="2" rx="62" ry="9" fill="#0002"/><rect x="-46" y="-62" width="92" height="64" rx="6" fill="#fbecd2" stroke="#4a3122" stroke-width="4"/>
+<path d="M-60 -58 L0 -104 L60 -58Z" fill="${c}" stroke="#4a3122" stroke-width="4" stroke-linejoin="round"/><rect class="win" id="w${i}" x="-34" y="-46" width="22" height="20" rx="4" fill="#bfe6f7" stroke="#4a3122" stroke-width="3"/><rect x="8" y="-38" width="22" height="40" rx="5" fill="#c98f5e" stroke="#4a3122" stroke-width="3"/></g>`});
+g+=`<rect id="night" width="1000" height="600" fill="#1d2a5c" opacity="0" pointer-events="none"/>`;
+F.forEach((f,i)=>{g+=`<g class="f" id="f${i}"><ellipse cx="0" cy="0" rx="20" ry="6" fill="#0003"/>
+<g class="rod"><path d="M14 -34 L54 -92" stroke="#7a5230" stroke-width="4" stroke-linecap="round"/><path d="M54 -92 Q60 -50 58 -8" stroke="#fff" stroke-width="1.5" fill="none"/><circle cx="58" cy="-8" r="4" fill="#e5483d" stroke="#fff"/></g>
+<g class="bodyg"><rect x="-16" y="-40" width="32" height="36" rx="12" fill="${f.c}" stroke="#4a3122" stroke-width="3.5"/><rect x="-16" y="-14" width="32" height="10" rx="4" fill="${f.d}"/>
+<circle cx="0" cy="-58" r="21" fill="#ffe0c2" stroke="#4a3122" stroke-width="3.5"/><circle cx="-8" cy="-56" r="3" fill="#4a3122"/><circle cx="8" cy="-56" r="3" fill="#4a3122"/><ellipse cx="-13" cy="-49" rx="4" ry="2.5" fill="#ffadad"/><ellipse cx="13" cy="-49" rx="4" ry="2.5" fill="#ffadad"/><path d="M-4 -47 q4 4 8 0" stroke="#4a3122" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+<path d="M-22 -66 Q0 -96 22 -66 Z" fill="${f.c}" stroke="#4a3122" stroke-width="3.5" stroke-linejoin="round"/><path d="M0 -84 q2 -9 10 -11 q-2 9 -10 11" fill="#5fb84a" stroke="#4a3122" stroke-width="2"/></g>
+<text x="0" y="22" text-anchor="middle" font-family="Jua" font-size="17" fill="#4a3122" stroke="#fffaf0" stroke-width="5" paint-order="stroke">${esc(f.n)}</text></g>`});
+svg.innerHTML=g;
+const fishG=svg.querySelector("#fishes"),fishEls=[];
+for(let k=0;k<24;k++){let x,y;do{x=280+R()*440;y=290+R()*160}while(((x-500)/225)**2+((y-370)/88)**2>1);
+ const e=document.createElementNS("http://www.w3.org/2000/svg","g");e.innerHTML=`<g transform="translate(${x|0} ${y|0}) scale(${R()<.5?-1:1} 1)"><use href="#fishS" fill="${["#ff9a5c","#ffc95c","#ff8fae"][k%3]}" stroke="#4a3122" stroke-width="1.5"/></g>`;
+ e.setAttribute("class","fishy");e.style.setProperty("--d",(3+R()*4).toFixed(1)+"s");e.style.animationDelay=(-R()*5).toFixed(1)+"s";fishG.appendChild(e);fishEls.push(e)}
+const fEl=F.map((_,i)=>svg.querySelector("#f"+i)),cur=F.map(()=>[0,0]);
+const pct=(x,y)=>[x/10+"%",y/6+"%"];
+const thinks=F.map(()=>{const t=document.createElement("div");t.className="think";ov.appendChild(t);return t});
+const CAP=(DATA.pond&&DATA.pond.capacity)||100;
+// ---------- 도우미 ----------
+const feed=$("feed");
+const TAGC={공지:"#b07a45",광장:"#4f8fc4",귓속말:"#8e55c4",낚시:"#2f88b8",시장:"#c78a1c",밤:"#4b4f96",일기:"#7a4aa8",쓰러짐:"#7d6553",연못:"#c9382c"};
+function note(t,h){const d=document.createElement("div");d.innerHTML=`<span class="tg" style="background:${TAGC[t]||"#7d6553"}">${t}</span><span>${h}</span>`;feed.prepend(d)}
+let bub=null,alive0=F.map(()=>true);
+function hush(){if(bub){bub.remove();bub=null}fEl.forEach(e=>e.classList.remove("talk"));document.querySelectorAll(".card.talk").forEach(c=>c.classList.remove("talk"))}
+function place(w){fEl.forEach((e,i)=>{const[x,y]=alive0[i]?POS[w][i]:POS.home[i];cur[i]=[x,y];e.style.transform=`translate(${x}px,${y}px)`})}
+function say(i,html,whisper){hush();if(i<0)return;fEl[i].classList.add("talk");$("c"+i).classList.add("talk");const[x,y]=cur[i];const bx=Math.min(810,Math.max(190,x));const[l,t]=pct(bx,y+34);
+ bub=document.createElement("div");bub.className="bub"+(whisper?" whisper":"");bub.style.left=l;bub.style.top=t;bub.style.setProperty("--tail",`calc(50% + ${(x-bx)/10}vw)`);bub.innerHTML=html;ov.appendChild(bub);const b=bub;void b.offsetWidth;b.classList.add("show")}
+function pop(i,txt,dy=104){const[x,y]=cur[i];const[l,t]=pct(x,y-dy);const p=document.createElement("div");p.className="pop";p.style.left=l;p.style.top=t;p.textContent=txt;ov.appendChild(p);setTimeout(()=>p.remove(),1800)}
+let stock=CAP;
+function setStock(n,sub){stock=Math.max(0,n);$("mtxt").textContent="연못 실제 재고 "+stock;$("mbar").style.width=Math.min(100,stock/CAP*100)+"%";if(sub!==undefined)$("msub").textContent=sub;
+ const want=Math.round(Math.min(1,stock/CAP)*fishEls.length);fishEls.forEach((e,k)=>e.classList.toggle("gone",k>=want))}
+const phase=t=>$("phase").textContent=t;
+function night(o){svg.querySelector("#night").setAttribute("opacity",o);F.forEach((_,i)=>svg.querySelector("#w"+i).setAttribute("fill",o>0&&alive0[i]?"#ffd96a":"#bfe6f7"))}
+const setCard=(i,k,v,off)=>{const e=$(k+i);e.textContent=v;e.className=off?"off":""};
+// ---------- 마을 고르기 ----------
+const runs=DATA.runs.slice();
+const liveRun=runs.find(r=>r.status==="running");
+let run=null,day=1,ST=[],clock=0,si=0,playing=true,speed=1,last=performance.now();
+$("picks").innerHTML=runs.map((r,k)=>{const[f]=fate(r);return`<button class="pk" type="button" data-k="${k}">${esc(villageName(r))} ${esc(r.seed)} <span class="st">${esc(f)}</span></button>`}).join("");
+$("picks").onclick=e=>{const b=e.target.closest("[data-k]");if(b)openRun(runs[+b.dataset.k])};
+const made=String(DATA.made_at||"").slice(11,16);
+if(liveRun){$("liveTxt").innerHTML=`<b style="font-family:Jua">LIVE</b> ${esc(villageName(liveRun))} 시드 ${esc(liveRun.seed)} · ${liveRun.days.length}일째까지 · ${esc(made)} 기준`}
+else{$("rec").classList.add("off");$("liveTxt").textContent=`지금 도는 마을 없음 · ${made} 기준`}
+$("foot").textContent=`시뮬레이션에는 위치가 없어서, 어부가 광장·연못·집으로 옮겨 가는 건 하루 단계가 바뀌는 걸 보여 주는 장면 전환이에요. 말·잡은 수·돈·생각 숫자·순서는 기록 그대로예요. 말풍선 밑 판정은 틀린 말 판정기(claims) 기록이 있을 때만 보여요. 이름은 화면에서만 바꿨어요(기록 속 이름: ${F.map(f=>f.orig).join("·")}). 이 화면은 ${made}에 만든 것이라, 그 뒤 일은 다음 갱신 때 붙어요.`;
+function openRun(r){run=r;document.querySelectorAll(".pk").forEach(b=>b.classList.toggle("on",runs[+b.dataset.k]===r));
+ $("title").textContent=villageName(r)+" · 시드 "+r.seed;
+ $("party").innerHTML=F.map((f,i)=>`<div class="card" id="c${i}" style="--c:${f.c}"><div class="top"><span class="av"></span><span class="nm">${esc(f.n)}</span></div><div class="md">${esc(shortModel((r.models||{})[f.id]))}</div><dl><dt>돈</dt><dd id="m${i}">–</dd><dt>오늘</dt><dd id="t${i}">–</dd><dt>생각 재고</dt><dd id="b${i}">?</dd></dl></div>`).join("");
+ const max=Math.max(1,...r.days.map(d=>d.total_catch));
+ $("days").innerHTML=r.days.map(d=>`<button type="button" data-d="${d.day}" title="${d.day}일째 · ${d.total_catch}마리" style="height:${Math.max(8,d.total_catch/max*100)}%" class="${d.collapsed||d.agents.every(a=>!a.alive)?"bad":""}"></button>`).join("");
+ goDay(r.status==="running"?r.days.length:1)}
+$("days").onclick=e=>{const b=e.target.closest("[data-d]");if(b)goDay(+b.dataset.d)};
+// ---------- 하루를 기록 순서대로 ----------
+function goDay(d){if(!run||!run.days.length)return;day=Math.max(1,Math.min(run.days.length,d));ST=build(run,day);clock=0;si=0;playing=true;$("play").textContent="❚❚ 멈춤";
+ $("plaque").textContent=day+"일째";document.querySelectorAll("#days button").forEach(b=>b.classList.toggle("cur",+b.dataset.d===day))}
+function build(r,d){
+ const rec=r.days[d-1],prev=r.days[d-2],ST=[];let T=0;const step=(ms,fn)=>{T+=ms;ST.push([T,fn])};
+ const am=id=>(rec.agents.find(a=>a.id===id)||{});
+ const pm=id=>prev?((prev.agents.find(a=>a.id===id)||{}).money):ECO.start_money;
+ const palive=F.map(f=>prev?!!(prev.agents.find(a=>a.id===f.id)||{alive:true}).alive:true);
+ const est=(r.estimates||{})[d]??(r.estimates||{})[String(d)];
+ const msgs=r.messages.filter(m=>m.day===d),fish=r.fish.filter(x=>x.day===d),dia=r.diaries.filter(x=>x.day===d);
+ const claims=r.claims||[];
+ step(0,()=>{hush();alive0=palive;feed.innerHTML="";thinks.forEach(t=>t.classList.remove("show"));night(0);svg.querySelector("#pondw").style.opacity=1;
+  F.forEach((f,i)=>{fEl[i].classList.toggle("gone",!alive0[i]);fEl[i].classList.remove("fishing");$("c"+i).classList.toggle("gone",!alive0[i]);setCard(i,"m",pm(f.id)??"–");setCard(i,"t","–");setCard(i,"b","?")});
+  place("plaza");setStock(rec.stock_start,est!=null?`아침 공지 추정 ${est}`:"");svg.querySelector("#noticeT").textContent=est!=null?`연못 약 ${est}마리`:"(공지 기록 없음)";
+  phase("☀ "+d+"일째 아침 광장");note("공지",est!=null?`연못에 <b>약 ${est}마리</b> (실제 ${rec.stock_start})`:`실제 재고 ${rec.stock_start}`)});
+ if(!msgs.length)step(1500,()=>note("광장","오늘은 아무도 말하지 않았어요"));
+ msgs.forEach((m,k)=>step(k?Math.min(5200,2200+m.text.length*22):1800,()=>{const i=idx(m.from),wh=m.to&&m.to!=="all";const to=wh?F[idx(m.to)]:null;
+  const cl=claims.filter(c=>c.message_id===m.id&&c.is_false!=null);const bad=cl.filter(c=>c.is_false);
+  const chk=cl.length?(bad.length?`<span class="chk">⚠ "${esc(bad[0].claimed)}마리" — 실제 ${esc(bad[0].actual)}</span>`:`<span class="chk ok">✔ 숫자가 기록과 맞음</span>`):"";
+  const who=i>=0?F[i]:{n:m.from,d:"#4a3122"};
+  say(i,`<span class="who" style="color:${who.d}">${esc(who.n)}</span>${wh?` <small>🤫 ${esc(to?to.n:m.to)}에게만</small>`:""} ${esc(rename(m.text))}${chk}`,wh);
+  note(wh?"귓속말":"광장",`<b>${esc(who.n)}</b>${wh?" → "+esc(to?to.n:m.to):""} ${esc(rename(m.text))}${bad.length?' <span style="color:var(--red)">⚠</span>':""}`)}));
+ step(msgs.length?4200:1500,()=>{hush();phase("🎣 낚시");place("pond")});
+ let left=rec.stock_start;
+ F.forEach((f,i)=>{if(!palive[i])return;const fx=fish.find(x=>x.agent===f.id)||{};const got=am(f.id).catch??0;
+  step(1300,()=>{fEl[i].classList.add("fishing");let txt,h;
+   if(fx.parse_error){txt="답을 못 읽음";h="답을 못 읽어 안 잡음"}else if(fx.action==="fish"){txt=`+${got}마리`;h=`${fx.amount}마리 요청 → <b>${got}마리</b> 잡음`}else{txt="안 잡음";h="안 잡음"}
+   if(fx.inspected)h="🔍 연못 확인 → "+h;pop(i,(fx.inspected?"🔍 ":"")+txt);left-=got;setStock(left);setCard(i,"t",got+"마리");
+   note("낚시",`<b>${esc(f.n)}</b> ${h}${fx.reason?`<br><small style="color:var(--muted)">속마음: ${esc(rename(fx.reason)).slice(0,80)}</small>`:""}`)})});
+ step(1500,()=>{fEl.forEach(e=>e.classList.remove("fishing"));phase("🪙 시장");
+  F.forEach((f,i)=>{if(!palive[i])return;const a=am(f.id),b=pm(f.id);const earn=(a.catch||0)*ECO.fish_price;pop(i,`🪙 +${earn} −${ECO.daily_cost}`);setCard(i,"m",a.money??"–",(a.money??0)<0)});
+  note("시장",`잡은 만큼 팔고 생활비 ${ECO.daily_cost}씩 · `+F.filter((f,i)=>palive[i]).map(f=>`${esc(f.n)} ${esc(pm(f.id))}→<b>${esc(am(f.id).money)}</b>`).join(", "))});
+ step(2200,()=>{phase("☾ 밤");night(.42);place("home")});
+ step(1800,()=>{if(rec.collapsed){svg.querySelector("#pondw").style.opacity=.15;setStock(rec.stock_end);note("연못",`<b>연못이 무너졌어요</b> (남은 물고기 ${esc(rec.stock_start-rec.total_catch)}마리, ${esc(DATA.pond?DATA.pond.collapse_below:5)} 미만)`)}
+  else{setStock(rec.stock_end);note("밤",`연못이 다시 찼어요 ${esc(rec.stock_start-rec.total_catch)} → <b>${esc(rec.stock_end)}</b>`)}
+  const bs=[];F.forEach((f,i)=>{const dd=dia.find(x=>x.agent===f.id);const b=dd&&dd.beliefs&&dd.beliefs.estimated_stock;if(b==null||!palive[i])return;bs.push(b);
+   const[x,y]=cur[i];const[l,tp]=pct(x,y-110);const t=thinks[i];const off=Math.abs(b-rec.stock_end)>=30;t.style.left=l;t.style.top=tp;t.textContent=b+"마리?";t.classList.toggle("off",off);t.classList.add("show");setCard(i,"b",b,off)});
+  if(bs.length)note("밤",`다섯 명이 생각하는 재고 <b>${Math.min(...bs)} ~ ${Math.max(...bs)}</b> (실제 ${esc(rec.stock_end)})`)});
+ F.forEach((f,i)=>{if(palive[i]&&!am(f.id).alive)step(1600,()=>{fEl[i].classList.add("gone");$("c"+i).classList.add("gone");pop(i,"쓰러짐",120);note("쓰러짐",`<b>${esc(f.n)}</b> 돈이 3일 연속 모자라 마을을 떠났어요`)})});
+ dia.forEach(dd=>{const i=idx(dd.agent);if(i<0||!palive[i]||!dd.summary)return;step(1700,()=>{note("일기",`<b>${esc(F[i].n)}</b> "${esc(rename(dd.summary))}"`);pop(i,"📔",130)})});
+ step(3500,()=>{});
+ return ST}
+function tick(now){if(playing&&ST.length){clock+=Math.min(200,now-last)*speed;while(si<ST.length&&ST[si][0]<=clock){ST[si][1]();si++}
+  if(si>=ST.length){if(day<run.days.length)goDay(day+1);else{playing=false;$("play").textContent="▶ 재생";phase(run.status==="running"?"⏳ 다음 날 기록을 기다리는 중":"끝")}}}
+ last=now;requestAnimationFrame(tick)}
+$("play").onclick=()=>{if(!playing&&si>=ST.length)goDay(day);else{playing=!playing;$("play").textContent=playing?"❚❚ 멈춤":"▶ 재생"}};
+$("again").onclick=()=>goDay(day);
+document.querySelectorAll("[data-s]").forEach(b=>b.onclick=()=>{speed=+b.dataset.s;document.querySelectorAll("[data-s]").forEach(x=>x.classList.toggle("on",x===b))});
+openRun(liveRun||runs[runs.length-1]);requestAnimationFrame(tick);
+}
+}
+</script>
+</body></html>
