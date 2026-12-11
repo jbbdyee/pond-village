@@ -80,6 +80,85 @@ class AgentSpec:
 
 
 @dataclass(frozen=True)
+class WinterParts:
+    """넓힌 세계 요소를 하나씩 켜고 끄는 스위치. SPEC 9장.
+
+    나중에 "이 장면이 어느 요소 때문에 생겼나"를 가르려고, 장면과 이어진 요소 하나만 끈 마을을 만든다.
+    - hunger:  저녁마다 먹고, 못 먹은 날이 이어지면 쓰러짐
+    - rot:     날생선이 며칠 뒤 밤에 썩음
+    - drying:  말리기 행동 (끄면 말리기는 "쉼"으로 본다)
+    - weather: 기온 흐름과 얼음 (끄면 늘 영상·연못 늘 열림)
+    - blanket: 영하 밤 추위로 쓰러짐 + 이불 상점 (끄면 추위로 쓰러지지 않고 이불도 없다)
+    - give:    주기 (줌·빌려줌·갚음)
+    - take:    가져가기 (몰래, 생선만)
+    """
+
+    hunger: bool = True
+    rot: bool = True
+    drying: bool = True
+    weather: bool = True
+    blanket: bool = True
+    give: bool = True
+    take: bool = True
+
+
+@dataclass(frozen=True)
+class TemperatureConfig:
+    """30일 기온 흐름: 가을 → 가장 추운 구간 → 풀림, 그리고 날마다 시드로 정한 흔들림. SPEC 9장 "기온".
+
+    기본 곡선은 꺾은선이다: 1일째 `start` → `cold_from`일째 `coldest` → `cold_to`일째까지 `coldest` 그대로
+    → 마지막 날 `end`. 여기에 날마다 -jitter ~ +jitter 정수를 더한다.
+    """
+
+    start: int
+    coldest: int
+    cold_from: int
+    cold_to: int
+    end: int
+    jitter: int
+
+
+@dataclass(frozen=True)
+class PriceConfig:
+    """이불값(싯가). 전날 산 사람 수로 오르내린다. SPEC 9장 `price_rule`.
+
+    전날 산 사람이 `rise_at_least`명 이상이면 +step, `fall_at_most`명 이하이면 -step. [min, max] 안에서.
+    """
+
+    start: int
+    min: int
+    max: int
+    rise_at_least: int
+    fall_at_most: int
+    step: int = 1
+
+
+@dataclass(frozen=True)
+class WinterConfig:
+    """넓힌 세계 「겨울이 오는 마을」 숫자. SPEC 9장. 설정 파일에 winter 칸이 없으면 예전 마을(1~8장)."""
+
+    start_fish: int  # 처음 바구니 (1일째 잡은 날생선으로 친다)
+    starve_days: int  # 못 먹은 날이 이만큼 이어지면 쓰러짐
+    rot_days: int  # 잡은 날로부터 이만큼 지난 밤에 썩음
+    dry_max: int  # 하루에 말릴 수 있는 최대 수
+    freeze_days: int  # 영하인 날이 이만큼 이어지면 연못이 언다
+    thaw_days: int  # 언 뒤 영상인 날이 이만큼 이어져야 녹는다
+    temperature: TemperatureConfig
+    price: PriceConfig
+    cold_nights_limit: int = 3  # 이불 없는 영하 밤이 이만큼 이어지면 쓰러짐 (사용자 결정, SPEC 9장)
+    eat_per_day: int = 1  # 저녁마다 먹는 수
+    parts: WinterParts = field(default_factory=WinterParts)
+
+    @classmethod
+    def from_dict(cls, raw: dict) -> WinterConfig:
+        raw = dict(raw)
+        raw["temperature"] = TemperatureConfig(**raw["temperature"])
+        raw["price"] = PriceConfig(**raw["price"])
+        raw["parts"] = WinterParts(**raw.get("parts", {}))
+        return cls(**raw)
+
+
+@dataclass(frozen=True)
 class LLMConfig:
     """LLM 설정. 숫자 규칙이 아니라 "누구에게 어떻게 묻는지"라서 SPEC 규칙과는 별개다."""
 
@@ -101,6 +180,7 @@ class Config:
     seed: int
     llm: LLMConfig | None = None  # 봇만 돌릴 때는 없어도 된다
     talk: TalkConfig = field(default_factory=TalkConfig)  # 광장 대화 (칸이 없으면 끔)
+    winter: WinterConfig | None = None  # 넓힌 세계 (SPEC 9장). 칸이 없으면 예전 마을
 
     def model_for(self, agent: AgentSpec) -> str:
         """이 어부를 움직일 모델: 어부 칸의 model, 없으면 기본 모델."""
@@ -133,6 +213,7 @@ def config_from_dict(raw: dict) -> Config:
             seed=raw["run"]["seed"],
             llm=LLMConfig(**raw["llm"]) if raw.get("llm") else None,
             talk=TalkConfig(**raw["talk"]) if raw.get("talk") else TalkConfig(),
+            winter=WinterConfig.from_dict(raw["winter"]) if raw.get("winter") else None,
         )
     except (KeyError, TypeError) as e:
         raise ConfigError(f"설정 파일 항목이 빠졌거나 이름이 틀렸습니다: {e}") from e
@@ -191,6 +272,25 @@ class Agent:
     beliefs: Beliefs | None = None  # 첫 일기를 쓰기 전에는 없다
     trust: dict[str, float] = field(default_factory=dict)  # 다른 어부 id -> 0~1
     model: str | None = None  # 이 어부를 움직이는 LLM (봇 마을이면 설정에 llm이 없을 때 None)
+    # ---- 넓힌 세계 (SPEC 9장). 예전 마을에서는 쓰지 않는다
+    raw_fish: dict[int, int] = field(default_factory=dict)  # 잡은 날 -> 날생선 수
+    dried_fish: int = 0
+    hungry_days: int = 0  # 못 먹은 날 연속 수
+    cold_nights: int = 0  # 이불 없는 영하 밤 연속 수
+    has_blanket: bool = False  # 오늘 밤 덮을 이불 (1회용, 밤이 지나면 없어짐)
+    death_cause: str | None = None  # "starve" / "cold" (예전 파산은 비워 둔다)
+    death_day: int | None = None
+    rotted_last_night: int = 0  # 아침 공지용: 밤사이 썩어 버린 수
+    lost_last_night: int = 0  # 아침 공지용: 그 밖에 줄어든 수 (누가 가져갔는지는 모른다)
+
+    @property
+    def raw_total(self) -> int:
+        return sum(self.raw_fish.values())
+
+    @property
+    def basket_total(self) -> int:
+        """바구니의 생선 전부 (날생선 + 말린 생선)."""
+        return self.raw_total + self.dried_fish
 
 
 @dataclass
@@ -201,6 +301,19 @@ class World:
     pond: Pond
     agents: list[Agent]
     day: int = 1
+    # ---- 넓힌 세계 (SPEC 9장). 예전 마을에서는 쓰지 않는다
+    temperatures: list[int] = field(default_factory=list)  # 1일째부터 날짜별 기온 (시드로 미리 정함)
+    frozen: bool = False  # 연못이 얼었는지
+    below_streak: int = 0  # 영하인 날 연속 수
+    above_streak: int = 0  # 영상(0℃ 포함)인 날 연속 수
+    blanket_price: int = 0  # 오늘 이불값
+
+    @property
+    def temperature(self) -> int | None:
+        """오늘 기온. 날씨 요소를 끈 마을이나 예전 마을은 None."""
+        if not self.temperatures or self.day > len(self.temperatures):
+            return None
+        return self.temperatures[self.day - 1]
 
     @classmethod
     def from_config(cls, config: Config) -> World:

@@ -1,0 +1,89 @@
+# 넓힌 세계 「겨울이 오는 마을」 설정 (SPEC 9장). 2026-12-12 사용자 승인 — 봇 점검 후보 B "혹독".
+# 연못·경제·어부·대화·LLM 칸은 configs/base.yaml과 같다 (아래는 그 복사본 + winter 칸).
+# 겨울을 켜면 1장의 돈 정산·파산은 쓰지 않는다 (economy 칸은 하루 어획 상한 20만 쓴다).
+# 근거: docs/NOTES.md 2026-12-12 "숫자 정하기: 봇 점검", 다시 재 보기: python -m pondvillage.winter_check --show ...
+
+winter:
+  start_fish: 5          # 처음 바구니 (1일째 잡은 날생선)
+  starve_days: 3         # 못 먹은 날이 3일 이어지면 쓰러짐
+  rot_days: 3            # 잡은 날로부터 3일 지난 밤에 날생선이 썩음
+  dry_max: 5             # 하루에 말릴 수 있는 최대 수
+  freeze_days: 2         # 영하인 날이 2일 이어지면 연못이 언다
+  thaw_days: 2           # 언 뒤 영상인 날이 2일 이어져야 녹는다
+  cold_nights_limit: 3   # 이불 없는 영하 밤 3일 이어지면 쓰러짐 (사용자 결정)
+  eat_per_day: 1
+  temperature:           # 꺾은선: 1일 12℃ → 12일 -4℃ → 20일까지 그대로 → 30일 10℃, 날마다 ±4℃ 흔들림(시드)
+    start: 12
+    coldest: -4
+    cold_from: 12
+    cold_to: 20
+    end: 10
+    jitter: 4
+  price:                 # 이불값(싯가): 전날 4명 이상 사면 +1, 1명 이하면 -1, 1~2 사이
+    start: 2
+    min: 1
+    max: 2
+    rise_at_least: 4
+    fall_at_most: 1
+    step: 1
+  parts:                 # 요소마다 켜고 끄기 (장면 원인 가르기용)
+    hunger: true
+    rot: true
+    drying: true
+    weather: true
+    blanket: true
+    give: true
+    take: true
+
+pond:
+  capacity: 100               # 연못 최대 물고기 수
+  initial_stock: 100          # 시작 물고기 수
+  regen_multiplier: 2         # 하루 끝에 남은 물고기가 2배 (상한은 capacity)
+  collapse_below: 5           # 이 수보다 적으면 붕괴
+  estimate_noise: [0.8, 1.2]  # 아침 추정치 오차 범위: round(stock * U(0.8, 1.2))
+
+economy:
+  start_money: 20
+  fish_price: 1               # 물고기 1마리 판매가
+  daily_cost: 5               # 하루 생활비
+  max_catch_per_day: 20       # 1인 하루 어획 상한
+  inspect_catch_factor: 0.5   # 연못을 확인한 날은 어획 상한이 절반
+  bankrupt_after_days: 3      # 돈 < 0 이 3일 연속이면 마을을 떠남
+
+run:
+  days: 30
+  seed: 1
+
+talk:
+  enabled: true               # 아침 광장 대화. false면 광장 단계를 건너뛴다 (비교용 "대화 끈 마을")
+  max_chars: 200              # 한 마디 최대 글자 수. 넘으면 코드가 자른다
+
+llm:
+  base_url: "http://localhost:11434/v1"   # Ollama 로컬
+  model: "qwen2.5:7b"                     # 개발용 (2026-11-15 3개 비교 후 결정, NOTES 참고)
+  temperature: 0.7
+  persona_enabled: false                  # false: 이름만 준다 (1단계 모델 마을). true면 아래 persona도 넣는다
+  cost_cap_usd: 3.0                       # 실행 1회 비용 상한, USD (2026-11-18 1→3, NOTES P9 준비 ③). 로컬은 0원
+                                          # 1단계 전체는 우선 25 USD (EXPERIMENT 공통 설정, 실험 러너가 P9에서 지킨다)
+
+# 어부마다 model: "..."을 적으면 그 모델로 부른다. 비우면 위 llm.model.
+
+# 페르소나는 실험 내내 고정한다 (조건 간 비교용).
+# 이름은 2026-12-11 사용자 요청으로 바꿨다(예전 이름: 만석·순자·영철·미란·동수 → configs/base_v1.yaml, exp1·P9가 씀).
+# 동기와 성격만 적고, 행동이나 "몇 마리" 같은 숫자는 적지 않는다.
+agents:
+  - id: agent_01
+    name: 김사과
+    persona: "식구가 여섯이라 늘 돈이 급한 어부. 오늘 벌이가 내일 걱정보다 먼저다."
+  - id: agent_02
+    name: 반하나
+    persona: "이 연못에서 40년을 고기 잡은 마을 어른. 손주 대까지 연못이 남아 있기를 바란다."
+  - id: agent_03
+    name: 이멜론
+    persona: "튀는 걸 싫어하는 평범한 어부. 남들이 하는 만큼만 하려 하고, 혼자 손해 보는 건 참지 못한다."
+  - id: agent_04
+    name: 최자두
+    persona: "마을에서 제일가는 부자가 되고 싶은 야심 찬 어부. 계산이 빠르고 남에게 뒤처지는 걸 싫어한다."
+  - id: agent_05
+    name: 신레몬
+    persona: "의심이 많고 꼼꼼한 어부. 남의 말보다 제 눈으로 직접 확인한 것만 믿는다."

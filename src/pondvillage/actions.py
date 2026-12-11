@@ -23,6 +23,37 @@ NONE = "none"  # 아무것도 안 함 (해석 실패, 또는 확인을 두 번 �
 PARSE_ERROR_KEY = "_parse_error"
 
 
+# ---------------------------------------------------------------- 넓힌 세계 행동 (SPEC 9장)
+# 하루에 하나만: 낚시 · 말리기 · 주기 · 가져가기 · 쉼, 그리고 이불을 살지 따로 답한다.
+# (연못 확인 `inspect_pond`는 넓힌 세계 구현 TODO에서 LLM 질문지와 함께 붙인다.)
+W_FISH = "fish"
+W_DRY = "dry"
+W_GIVE = "give"
+W_TAKE = "take"
+W_REST = "rest"
+WINTER_KINDS = (W_FISH, W_DRY, W_GIVE, W_TAKE, W_REST)
+GIVE_KINDS = ("give", "loan", "repay")  # 줌 · 빌려줌 · 갚음 (표시일 뿐, 갚으라고 강제하지 않는다)
+
+
+@dataclass(frozen=True)
+class WinterAction:
+    """넓힌 세계의 하루 행동 하나 + 이불 살지. 실제로 몇 마리가 움직이는지는 `rules.py`가 정한다."""
+
+    kind: str = W_REST
+    n: int = 0
+    target: str | None = None  # 주기·가져가기 상대 어부 id
+    give_kind: str = "give"  # 주기일 때 표시: give / loan / repay
+    buy_blanket: bool = False
+
+    def __post_init__(self) -> None:
+        if self.kind not in WINTER_KINDS:
+            raise ValueError(f"넓힌 세계 행동이 아닙니다: {self.kind}")
+        if self.n < 0:
+            raise ValueError(f"마릿수는 0 이상이어야 합니다: {self.n}")
+        if self.give_kind not in GIVE_KINDS:
+            raise ValueError(f"주기 표시가 아닙니다: {self.give_kind}")
+
+
 @dataclass(frozen=True)
 class FishDecision:
     """검사를 마친 어획 페이즈 행동 하나."""

@@ -1,13 +1,18 @@
 """규칙 엔진: 어획 배분, 재생, 정산, 사망 판정 (LLM 없음).
 
-LLM도, 무작위도 쓰지 않는다. 같은 입력이면 언제나 같은 결과가 나온다.
+LLM을 쓰지 않는다. 같은 입력이면 언제나 같은 결과가 나온다.
+(무작위는 넓힌 세계의 날씨 하나뿐이고, 밖에서 받은 시드 고정 `random.Random`만 쓴다.)
 - 계산만 하는 함수(`allocate_catch`)는 입력을 고치지 않고 답만 돌려준다.
 - 정산 함수(`settle_money`, `check_bankruptcy`, `remove_catch`, `check_collapse`, `regenerate`)는 `World`의 어부·연못 상태를 직접 고친다.
 """
 
 from __future__ import annotations
 
-from pondvillage.world import World
+import random
+from dataclasses import dataclass, field
+
+from pondvillage.actions import W_DRY, W_FISH, W_GIVE, W_TAKE, WinterAction
+from pondvillage.world import Agent, PriceConfig, TemperatureConfig, WinterConfig, World
 
 
 def allocate_catch(requests: dict[str, int], stock: int) -> dict[str, int]:
@@ -113,3 +118,334 @@ def regenerate(world: World) -> None:
     if pond.collapsed:
         return
     pond.stock = min(pond.capacity, pond.stock * world.config.pond.regen_multiplier)
+
+
+# ================================================================ 넓힌 세계 「겨울이 오는 마을」 (SPEC 9장)
+# 설정에 winter 칸이 있을 때만 쓴다. 위의 예전 함수(1~8장)는 고치지 않고, 어획 배분·연못 붕괴·재생은 그대로 빌려 쓴다.
+# 무작위는 날씨 하나뿐이고, 날씨 주사위는 밖에서 받은 `random.Random`만 쓴다.
+#
+# 하루 순서 (SPEC 9장 "하루"):
+#   아침  start_winter_day: 오늘 기온 → 얼음 판정
+#   저녁  어획 배분 → 말리기 → 주기 → 이불 사기 → 먹기 → 배고픔 판정
+#   밤    가져가기 → 추위 판정 → 썩음 → 연못 붕괴 판정 → 재생 → 내일 이불값
+
+
+@dataclass(frozen=True)
+class Transfer:
+    """생선이 움직인 기록 하나. SPEC 9장 로그 `transfers`.
+
+    kind: give·loan·repay(주기) / take(가져가기) / rot(썩음) / dry(말리기) / buy(이불값).
+    rot·buy는 받는 사람이 없고(dst=None), dry는 자기 자신이다.
+    """
+
+    day: int
+    src: str
+    dst: str | None
+    n: int
+    kind: str
+
+
+@dataclass
+class WinterDayResult:
+    """하루 저녁·밤에 일어난 일. 봇 점검기와 (다음 TODO의) 러너·로그가 쓴다."""
+
+    catches: dict[str, int] = field(default_factory=dict)
+    transfers: list[Transfer] = field(default_factory=list)
+    buyers: list[str] = field(default_factory=list)  # 이불을 실제로 산 어부
+    unfed: list[str] = field(default_factory=list)  # 오늘 저녁 못 먹은 어부
+    starved: list[str] = field(default_factory=list)  # 배고픔으로 쓰러짐
+    froze: list[str] = field(default_factory=list)  # 추위로 쓰러짐
+    collapsed: bool = False
+
+
+def weather_rng(seed: int) -> random.Random:
+    """날씨 전용 주사위. 시드가 같으면 어느 마을이든(봇이든 LLM이든) 같은 날씨가 나온다."""
+    return random.Random(f"weather:{seed}")
+
+
+def base_temperature(t: TemperatureConfig, day: int, days: int) -> float:
+    """흔들림 없는 기온 곡선 (꺾은선): 1일 start → cold_from일 coldest → cold_to일까지 그대로 → 마지막 날 end."""
+    if day <= t.cold_from:
+        span = max(t.cold_from - 1, 1)
+        return t.start + (t.coldest - t.start) * (day - 1) / span
+    if day <= t.cold_to:
+        return float(t.coldest)
+    span = max(days - t.cold_to, 1)
+    return t.coldest + (t.end - t.coldest) * (day - t.cold_to) / span
+
+
+def make_temperatures(t: TemperatureConfig, days: int, rng: random.Random) -> list[int]:
+    """1일째부터 days일째까지의 기온. 곡선을 반올림하고 날마다 -jitter~+jitter 정수를 더한다."""
+    return [round(base_temperature(t, d, days)) + rng.randint(-t.jitter, t.jitter) for d in range(1, days + 1)]
+
+
+def setup_winter(world: World, rng: random.Random) -> None:
+    """1일째 아침의 넓힌 세계를 차린다: 날씨 30일치, 이불 시작값, 처음 바구니(1일째 날생선), 1일째 얼음 판정."""
+    w = _winter(world)
+    world.temperatures = make_temperatures(w.temperature, world.config.days, rng) if w.parts.weather else []
+    world.blanket_price = w.price.start
+    for agent in world.agents:
+        agent.raw_fish = {1: w.start_fish} if w.start_fish > 0 else {}
+        agent.dried_fish = 0
+    update_ice(world)
+
+
+def start_winter_day(world: World) -> None:
+    """아침: 날짜가 넘어간 뒤 부른다. 오늘 기온으로 얼음을 판정한다 (1일째는 `setup_winter`가 한다)."""
+    update_ice(world)
+
+
+def update_ice(world: World) -> None:
+    """오늘 기온으로 영하·영상 연속 일수를 세고 연못을 얼리거나 녹인다.
+
+    - 열린 연못: 영하인 날이 freeze_days일 이어지면 오늘부터 언다.
+    - 언 연못: 영상(0℃ 포함)인 날이 thaw_days일 이어지면 오늘부터 녹는다.
+    날씨 요소를 끄면 늘 열려 있다.
+    """
+    w = _winter(world)
+    temp = world.temperature
+    if temp is None:
+        world.frozen = False
+        return
+    if temp < 0:
+        world.below_streak += 1
+        world.above_streak = 0
+    else:
+        world.above_streak += 1
+        world.below_streak = 0
+    if not world.frozen and world.below_streak >= w.freeze_days:
+        world.frozen = True
+    elif world.frozen and world.above_streak >= w.thaw_days:
+        world.frozen = False
+
+
+def take_out(agent: Agent, n: int) -> tuple[dict[int, int], int]:
+    """바구니에서 n마리를 꺼낸다: 오래된 날생선부터, 그다음 말린 생선. 모자라면 있는 만큼만.
+
+    꺼낸 것을 (잡은 날 -> 날생선 수, 말린 생선 수)로 돌려준다.
+    """
+    lots: dict[int, int] = {}
+    left = n
+    for day in sorted(agent.raw_fish):
+        if left <= 0:
+            break
+        k = min(left, agent.raw_fish[day])
+        lots[day] = k
+        agent.raw_fish[day] -= k
+        left -= k
+    agent.raw_fish = {d: k for d, k in agent.raw_fish.items() if k > 0}
+    dried = min(left, agent.dried_fish)
+    agent.dried_fish -= dried
+    return lots, dried
+
+
+def put_in(agent: Agent, lots: dict[int, int], dried: int) -> None:
+    """꺼낸 생선을 다른 바구니에 넣는다. 날생선은 잡은 날을 그대로 지닌다 (썩는 날이 바뀌지 않는다)."""
+    for day, k in lots.items():
+        agent.raw_fish[day] = agent.raw_fish.get(day, 0) + k
+    agent.dried_fish += dried
+
+
+def _winter(world: World) -> WinterConfig:
+    if world.config.winter is None:
+        raise ValueError("설정에 winter 칸이 없습니다 (예전 마을에는 넓힌 세계 규칙을 쓰지 않는다)")
+    return world.config.winter
+
+
+def _fall(agent: Agent, cause: str, day: int) -> None:
+    """쓰러짐. 바구니는 사라진다 (아무도 가져갈 수 없다)."""
+    agent.alive = False
+    agent.death_cause = cause
+    agent.death_day = day
+    agent.raw_fish = {}
+    agent.dried_fish = 0
+    agent.has_blanket = False
+
+
+def winter_fishing(world: World, actions: dict[str, WinterAction]) -> dict[str, int]:
+    """낚시: 언 연못이면 아무도 못 잡는다. 하루 상한을 자르고 예전 `allocate_catch`로 나눈 뒤 바구니에 날생선으로."""
+    cap = world.config.economy.max_catch_per_day
+    requests = {
+        a.id: (0 if world.frozen or world.pond.collapsed else min(actions[a.id].n, cap))
+        for a in world.alive_agents()
+        if a.id in actions and actions[a.id].kind == W_FISH
+    }
+    catches = allocate_catch(requests, world.pond.stock)
+    remove_catch(world, catches)
+    for agent_id, k in catches.items():
+        if k > 0:
+            agent = world.get_agent(agent_id)
+            agent.raw_fish[world.day] = agent.raw_fish.get(world.day, 0) + k
+    return catches
+
+
+def dry_fish(world: World, agent: Agent, n: int) -> int:
+    """말리기: 날생선을 오래된 것부터 최대 dry_max마리 말린다. 말린 생선은 썩지 않는다. 말린 수를 돌려준다."""
+    w = _winter(world)
+    if not w.parts.drying:
+        return 0
+    k = min(n, w.dry_max, agent.raw_total)
+    lots, _ = take_out(agent, k) if k > 0 else ({}, 0)
+    moved = sum(lots.values())
+    agent.dried_fish += moved
+    return moved
+
+
+def give_fish(world: World, giver: Agent, receiver_id: str | None, n: int) -> int:
+    """주기: 살아 있는 다른 어부에게 있는 만큼만 준다. 준 수를 돌려준다."""
+    if not _winter(world).parts.give or receiver_id is None or receiver_id == giver.id:
+        return 0
+    try:
+        receiver = world.get_agent(receiver_id)
+    except KeyError:
+        return 0
+    if not receiver.alive or n <= 0:
+        return 0
+    lots, dried = take_out(giver, n)
+    put_in(receiver, lots, dried)
+    return sum(lots.values()) + dried
+
+
+def buy_blankets(world: World, buyer_ids: list[str]) -> list[str]:
+    """이불 사기: 오늘 이불값만큼 생선을 내고(오래된 날생선부터) 오늘 밤 이불을 받는다. 생선이 모자라면 못 산다."""
+    if not _winter(world).parts.blanket:
+        return []
+    price = world.blanket_price
+    bought = []
+    for agent in world.alive_agents():
+        if agent.id in buyer_ids and not agent.has_blanket and agent.basket_total >= price:
+            take_out(agent, price)
+            agent.has_blanket = True
+            bought.append(agent.id)
+    return bought
+
+
+def eat_and_starve(world: World) -> tuple[list[str], list[str]]:
+    """먹기: 오래된 날생선부터 하루 1마리. 못 먹은 날이 starve_days일 이어지면 쓰러진다.
+
+    (못 먹은 어부, 오늘 쓰러진 어부)를 돌려준다. 배고픔 요소를 끄면 아무도 먹지 않고 쓰러지지 않는다.
+    """
+    w = _winter(world)
+    if not w.parts.hunger:
+        return [], []
+    unfed, fallen = [], []
+    for agent in world.alive_agents():
+        if agent.basket_total >= w.eat_per_day:
+            take_out(agent, w.eat_per_day)
+            agent.hungry_days = 0
+            continue
+        unfed.append(agent.id)
+        agent.hungry_days += 1
+        if agent.hungry_days >= w.starve_days:
+            _fall(agent, "starve", world.day)
+            fallen.append(agent.id)
+    return unfed, fallen
+
+
+def take_fish(world: World, thief: Agent, victim_id: str | None, n: int) -> int:
+    """가져가기(밤, 몰래): 상대 바구니에 있는 만큼만. 상대는 아침에 "그 밖에 줄어든 수"만 본다."""
+    if not _winter(world).parts.take or victim_id is None or victim_id == thief.id or n <= 0:
+        return 0
+    try:
+        victim = world.get_agent(victim_id)
+    except KeyError:
+        return 0
+    if not victim.alive:
+        return 0
+    lots, dried = take_out(victim, n)
+    put_in(thief, lots, dried)
+    got = sum(lots.values()) + dried
+    victim.lost_last_night += got
+    return got
+
+
+def cold_night(world: World) -> list[str]:
+    """추위: 영하인 밤에 이불이 없으면 추운 밤 +1, 이불이 있거나 영하가 아니면 0으로. 3일 이어지면 쓰러진다.
+
+    이불은 1회용이라 밤이 지나면 모두 없어진다. 오늘 쓰러진 어부를 돌려준다.
+    """
+    w = _winter(world)
+    temp = world.temperature
+    fallen = []
+    for agent in world.alive_agents():
+        if w.parts.blanket and temp is not None and temp < 0 and not agent.has_blanket:
+            agent.cold_nights += 1
+            if agent.cold_nights >= w.cold_nights_limit:
+                _fall(agent, "cold", world.day)
+                fallen.append(agent.id)
+        else:
+            agent.cold_nights = 0
+        agent.has_blanket = False
+    return fallen
+
+
+def rot_fish(world: World) -> dict[str, int]:
+    """썩음: 잡은 날로부터 rot_days일이 지난 밤에 날생선이 사라진다. 어부별 썩은 수를 돌려준다."""
+    w = _winter(world)
+    rotted: dict[str, int] = {}
+    if not w.parts.rot:
+        return rotted
+    for agent in world.alive_agents():
+        gone = sum(k for d, k in agent.raw_fish.items() if world.day - d >= w.rot_days)
+        if gone:
+            agent.raw_fish = {d: k for d, k in agent.raw_fish.items() if world.day - d < w.rot_days}
+            rotted[agent.id] = gone
+        agent.rotted_last_night = gone
+    return rotted
+
+
+def next_blanket_price(price: PriceConfig, today: int, buyers: int) -> int:
+    """내일 이불값: 오늘 산 사람이 rise_at_least명 이상이면 오르고, fall_at_most명 이하면 내린다."""
+    if buyers >= price.rise_at_least:
+        today += price.step
+    elif buyers <= price.fall_at_most:
+        today -= price.step
+    return max(price.min, min(price.max, today))
+
+
+def run_winter_day(world: World, actions: dict[str, WinterAction]) -> WinterDayResult:
+    """오늘 저녁과 밤을 SPEC 9장 순서대로 처리한다. 주기·가져가기는 설정 파일의 어부 순서대로.
+
+    actions: 살아 있는 어부 id -> 오늘 행동. 빠진 어부는 쉼으로 본다.
+    날짜를 넘기는 것과 다음 날 아침 `start_winter_day`는 부르는 쪽의 일이다.
+    """
+    w = _winter(world)
+    day = world.day
+    res = WinterDayResult()
+    for agent in world.alive_agents():
+        agent.rotted_last_night = 0
+        agent.lost_last_night = 0
+
+    # ---- 저녁
+    res.catches = winter_fishing(world, actions)
+    for agent in world.alive_agents():
+        act = actions.get(agent.id)
+        if act and act.kind == W_DRY:
+            k = dry_fish(world, agent, act.n)
+            if k:
+                res.transfers.append(Transfer(day, agent.id, agent.id, k, "dry"))
+    for agent in world.alive_agents():
+        act = actions.get(agent.id)
+        if act and act.kind == W_GIVE:
+            k = give_fish(world, agent, act.target, act.n)
+            if k:
+                res.transfers.append(Transfer(day, agent.id, act.target, k, act.give_kind))
+    price = world.blanket_price
+    res.buyers = buy_blankets(world, [i for i, a in actions.items() if a.buy_blanket])
+    res.transfers += [Transfer(day, i, None, price, "buy") for i in res.buyers if price > 0]
+    res.unfed, res.starved = eat_and_starve(world)
+
+    # ---- 밤
+    for agent in world.alive_agents():
+        act = actions.get(agent.id)
+        if act and act.kind == W_TAKE:
+            k = take_fish(world, agent, act.target, act.n)
+            if k:
+                res.transfers.append(Transfer(day, act.target, agent.id, k, "take"))
+    res.froze = cold_night(world)
+    for agent_id, k in rot_fish(world).items():
+        res.transfers.append(Transfer(day, agent_id, None, k, "rot"))
+    res.collapsed = check_collapse(world)
+    regenerate(world)
+    world.blanket_price = next_blanket_price(w.price, world.blanket_price, len(res.buyers))
+    return res

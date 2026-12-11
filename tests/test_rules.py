@@ -485,3 +485,331 @@ def test_free_rider_is_not_noticed_by_the_pond():
         assert world.pond.stock == 100
 
     assert [a.money for a in world.agents] == [20 + 15 * 30, 20 + 10 * 30, 20 + 10 * 30]
+
+
+# ================================================================ 넓힌 세계 「겨울이 오는 마을」 (SPEC 9장)
+import copy  # noqa: E402
+import random  # noqa: E402
+
+from pondvillage.actions import W_DRY, W_FISH, W_GIVE, W_REST, W_TAKE, WinterAction  # noqa: E402
+from pondvillage.rules import (  # noqa: E402
+    base_temperature,
+    buy_blankets,
+    cold_night,
+    eat_and_starve,
+    make_temperatures,
+    next_blanket_price,
+    rot_fish,
+    run_winter_day,
+    setup_winter,
+    start_winter_day,
+    take_out,
+    update_ice,
+    weather_rng,
+)
+from pondvillage.world import PriceConfig, TemperatureConfig  # noqa: E402
+
+# 시험용 숫자 (SPEC 9장 숫자는 아직 미정. 규칙이 숫자를 따라가는지만 본다)
+WINTER = {
+    "start_fish": 4,
+    "starve_days": 2,
+    "rot_days": 2,
+    "dry_max": 5,
+    "freeze_days": 2,
+    "thaw_days": 2,
+    "temperature": {"start": 10, "coldest": -5, "cold_from": 10, "cold_to": 20, "end": 10, "jitter": 0},
+    "price": {"start": 2, "min": 1, "max": 4, "rise_at_least": 2, "fall_at_most": 0},
+}
+
+
+def make_winter_world(**over) -> World:
+    raw = copy.deepcopy(RAW)
+    raw["winter"] = {**copy.deepcopy(WINTER), **over}
+    world = World.from_config(config_from_dict(raw))
+    setup_winter(world, weather_rng(1))
+    return world
+
+
+def rest_all(world: World) -> dict:
+    return {a.id: WinterAction(W_REST) for a in world.alive_agents()}
+
+
+def test_no_winter_section_means_old_village():
+    """설정에 winter 칸이 없으면 예전 마을: 넓힌 세계 칸은 비어 있고, 넓힌 세계 규칙은 부를 수 없다."""
+    world = make_world()
+    assert world.config.winter is None
+    assert world.temperature is None
+    with pytest.raises(ValueError):
+        setup_winter(world, weather_rng(1))
+
+
+def test_winter_parts_default_on_and_can_be_switched_off():
+    world = make_winter_world(parts={"take": False})
+    parts = world.config.winter.parts
+    assert parts.hunger and parts.rot and parts.drying and parts.weather and parts.blanket and parts.give
+    assert parts.take is False
+
+
+def test_setup_gives_start_fish_as_day1_raw_fish_and_start_price():
+    world = make_winter_world()
+    assert all(a.raw_fish == {1: 4} and a.dried_fish == 0 for a in world.agents)
+    assert world.blanket_price == 2
+    assert len(world.temperatures) == 30
+
+
+def test_temperature_curve_goes_down_stays_and_comes_back():
+    t = TemperatureConfig(start=12, coldest=-6, cold_from=12, cold_to=20, end=10, jitter=0)
+    assert base_temperature(t, 1, 30) == 12
+    assert base_temperature(t, 12, 30) == -6
+    assert base_temperature(t, 20, 30) == -6
+    assert base_temperature(t, 30, 30) == 10
+    assert make_temperatures(t, 30, random.Random(1))[11] == -6  # 흔들림 0이면 곡선 그대로
+
+
+def test_same_seed_same_weather_and_jitter_stays_in_range():
+    t = TemperatureConfig(start=12, coldest=-6, cold_from=12, cold_to=20, end=10, jitter=3)
+    a = make_temperatures(t, 30, weather_rng(7))
+    assert a == make_temperatures(t, 30, weather_rng(7))
+    assert a != make_temperatures(t, 30, weather_rng(8))
+    for d, temp in enumerate(a, 1):
+        assert abs(temp - round(base_temperature(t, d, 30))) <= 3
+
+
+def test_pond_freezes_after_freeze_days_below_zero_and_thaws_after_thaw_days():
+    world = make_winter_world()
+    world.temperatures = [3, -1, -2, -3, 1, -1, 2, 4, 5] + [5] * 21
+    states = []
+    world.below_streak = world.above_streak = 0
+    world.frozen = False
+    for day in range(1, 10):
+        world.day = day
+        update_ice(world)
+        states.append(world.frozen)
+    # 영하 2일째(3일)에 얼고, 영상 하루(5일)로는 안 녹고, 영상 2일째(8일)에 녹는다
+    assert states == [False, False, True, True, True, True, True, False, False]
+
+
+def test_weather_part_off_means_no_temperature_and_never_frozen():
+    world = make_winter_world(parts={"weather": False})
+    assert world.temperature is None
+    world.day = 15
+    start_winter_day(world)
+    assert world.frozen is False
+
+
+def test_take_out_uses_oldest_raw_first_then_dried():
+    world = make_winter_world()
+    a = world.agents[0]
+    a.raw_fish = {3: 2, 1: 1}
+    a.dried_fish = 5
+    lots, dried = take_out(a, 4)
+    assert lots == {1: 1, 3: 2} and dried == 1
+    assert a.raw_fish == {} and a.dried_fish == 4
+
+
+def test_fishing_puts_raw_fish_dated_today_and_frozen_pond_gives_nothing():
+    world = make_winter_world()
+    res = run_winter_day(world, {"a1": WinterAction(W_FISH, n=30), "a2": WinterAction(W_FISH, n=10)})
+    assert res.catches == {"a1": 20, "a2": 10}  # 하루 상한 20
+    assert world.get_agent("a1").raw_fish == {1: 4 + 20 - 1}  # 처음 4 + 오늘 20 - 먹은 1 (모두 1일째 날생선)
+
+    world.day = 2
+    world.frozen = True
+    res = run_winter_day(world, {"a1": WinterAction(W_FISH, n=10)})
+    assert res.catches == {"a1": 0}
+
+
+def test_drying_moves_up_to_dry_max_oldest_raw_and_dried_never_rots():
+    world = make_winter_world()
+    a = world.get_agent("a1")
+    a.raw_fish = {1: 8}
+    res = run_winter_day(world, {"a1": WinterAction(W_DRY, n=8)})
+    assert [(t.kind, t.n) for t in res.transfers if t.src == "a1"] == [("dry", 5)]
+    assert a.dried_fish == 5 and a.raw_total == 2  # 8 - 5 말림 - 1 먹음
+    world.day = 10
+    rot_fish(world)
+    assert a.dried_fish == 5 and a.raw_total == 0
+
+
+def test_drying_part_off_means_drying_does_nothing():
+    world = make_winter_world(parts={"drying": False})
+    run_winter_day(world, {"a1": WinterAction(W_DRY, n=3)})
+    assert world.get_agent("a1").dried_fish == 0
+
+
+def test_raw_fish_rots_rot_days_after_caught_and_owner_sees_count():
+    world = make_winter_world()  # rot_days 2: 1일째 잡은 것은 3일째 밤에 썩는다
+    a = world.get_agent("a1")
+    a.raw_fish = {1: 5}
+    world.day = 2
+    assert rot_fish(world) == {}
+    world.day = 3
+    assert rot_fish(world)["a1"] == 5
+    assert a.raw_fish == {} and a.rotted_last_night == 5
+
+
+def test_rot_part_off_keeps_raw_fish():
+    world = make_winter_world(parts={"rot": False})
+    world.day = 20
+    assert rot_fish(world) == {}
+    assert world.get_agent("a1").raw_fish == {1: 4}
+
+
+def test_eating_one_a_day_and_starving_after_starve_days():
+    world = make_winter_world(start_fish=1)
+    a = world.get_agent("a1")
+    assert eat_and_starve(world) == ([], [])  # 1마리 먹음
+    world.day = 2
+    unfed, fallen = eat_and_starve(world)
+    assert "a1" in unfed and fallen == [] and a.hungry_days == 1
+    world.day = 3
+    unfed, fallen = eat_and_starve(world)
+    assert "a1" in fallen and a.death_cause == "starve" and a.death_day == 3
+
+
+def test_eating_again_resets_hungry_days():
+    world = make_winter_world(start_fish=0)
+    a = world.get_agent("a1")
+    eat_and_starve(world)
+    assert a.hungry_days == 1
+    a.dried_fish = 1
+    eat_and_starve(world)
+    assert a.hungry_days == 0 and a.alive
+
+
+def test_hunger_part_off_means_nobody_eats_or_starves():
+    world = make_winter_world(start_fish=0, parts={"hunger": False})
+    for _ in range(5):
+        assert eat_and_starve(world) == ([], [])
+    assert all(a.alive for a in world.agents)
+
+
+def test_blanket_costs_todays_price_and_fails_without_enough_fish():
+    world = make_winter_world()  # 이불값 2
+    world.get_agent("a2").raw_fish = {1: 1}
+    assert buy_blankets(world, ["a1", "a2"]) == ["a1"]
+    assert world.get_agent("a1").basket_total == 2 and world.get_agent("a1").has_blanket
+    assert world.get_agent("a2").basket_total == 1 and not world.get_agent("a2").has_blanket
+
+
+def test_cold_nights_without_blanket_kill_after_three_and_blanket_resets():
+    world = make_winter_world()
+    world.temperatures = [-3] * 30
+    a1, a2 = world.get_agent("a1"), world.get_agent("a2")
+    for day in (1, 2):
+        world.day = day
+        a2.has_blanket = True
+        assert cold_night(world) == []
+    assert a1.cold_nights == 2 and a2.cold_nights == 0
+    assert not a2.has_blanket  # 1회용
+    world.day = 3
+    fallen = cold_night(world)
+    assert "a1" in fallen and a1.death_cause == "cold" and a1.raw_fish == {}
+
+
+def test_warm_night_resets_cold_nights():
+    world = make_winter_world()
+    world.temperatures = [-3, 2] + [0] * 28
+    a = world.get_agent("a1")
+    world.day = 1
+    cold_night(world)
+    world.day = 2
+    cold_night(world)
+    assert a.cold_nights == 0
+
+
+def test_blanket_part_off_means_no_cold_death_and_no_shop():
+    world = make_winter_world(parts={"blanket": False})
+    world.temperatures = [-9] * 30
+    for day in range(1, 6):
+        world.day = day
+        assert cold_night(world) == []
+    assert buy_blankets(world, ["a1"]) == []
+
+
+def test_blanket_price_moves_with_yesterdays_buyers_within_limits():
+    p = PriceConfig(start=2, min=1, max=4, rise_at_least=4, fall_at_most=1)
+    assert next_blanket_price(p, 2, 5) == 3
+    assert next_blanket_price(p, 2, 2) == 2
+    assert next_blanket_price(p, 2, 1) == 1
+    assert next_blanket_price(p, 4, 5) == 4
+    assert next_blanket_price(p, 1, 0) == 1
+
+
+def test_give_moves_fish_with_their_caught_day_and_records_kind():
+    world = make_winter_world()
+    res = run_winter_day(world, {"a1": WinterAction(W_GIVE, n=3, target="a2", give_kind="loan")})
+    assert [(t.src, t.dst, t.n, t.kind) for t in res.transfers if t.kind == "loan"] == [("a1", "a2", 3, "loan")]
+    assert world.get_agent("a1").basket_total == 0  # 4 - 3 줌 - 1 먹음
+    assert world.get_agent("a2").raw_fish == {1: 6}  # 4 + 3 - 1, 잡은 날은 그대로
+
+
+def test_give_only_what_you_have_and_not_to_self_or_dead():
+    world = make_winter_world()
+    world.get_agent("a3").alive = False
+    res = run_winter_day(world, {
+        "a1": WinterAction(W_GIVE, n=99, target="a2"),
+        "a2": WinterAction(W_GIVE, n=1, target="a2"),
+        "a3": WinterAction(W_GIVE, n=1, target="a1"),
+    })
+    gives = [(t.src, t.n) for t in res.transfers if t.kind == "give"]
+    assert gives == [("a1", 4)]
+
+
+def test_take_happens_at_night_after_eating_only_what_victim_has():
+    world = make_winter_world()
+    res = run_winter_day(world, {"a1": WinterAction(W_TAKE, n=10, target="a2")})
+    takes = [(t.src, t.dst, t.n) for t in res.transfers if t.kind == "take"]
+    assert takes == [("a2", "a1", 3)]  # a2는 저녁에 1마리 먹고 3마리 남음
+    assert world.get_agent("a2").lost_last_night == 3
+    assert world.get_agent("a1").basket_total == 6
+
+
+def test_take_part_off_means_nothing_is_taken():
+    world = make_winter_world(parts={"take": False})
+    res = run_winter_day(world, {"a1": WinterAction(W_TAKE, n=3, target="a2")})
+    assert not [t for t in res.transfers if t.kind == "take"]
+
+
+def test_fallen_agent_basket_disappears_and_cannot_be_taken_from():
+    world = make_winter_world(start_fish=0, starve_days=1)
+    world.get_agent("a1").dried_fish = 5
+    res = run_winter_day(world, {"a1": WinterAction(W_TAKE, n=3, target="a2")})
+    assert set(res.starved) == {"a2", "a3"}
+    assert world.get_agent("a2").basket_total == 0
+    assert not [t for t in res.transfers if t.kind == "take"]
+
+
+def test_winter_day_keeps_pond_rules_and_continues_after_collapse():
+    world = make_winter_world()
+    world.pond.stock = 40
+    res = run_winter_day(world, {a.id: WinterAction(W_FISH, n=20) for a in world.agents})
+    assert res.collapsed and world.pond.stock < 5  # 붕괴: 재생 안 함
+    world.day = 2
+    start_winter_day(world)
+    res = run_winter_day(world, rest_all(world))
+    assert all(a.alive for a in world.agents)  # 연못이 무너져도 마을은 계속
+
+
+def test_frozen_pond_still_regenerates():
+    world = make_winter_world()
+    world.pond.stock = 30
+    world.frozen = True
+    run_winter_day(world, rest_all(world))
+    assert world.pond.stock == 60
+
+
+def test_winter_day_is_deterministic():
+    def play():
+        world = make_winter_world()
+        log = []
+        for day in range(1, 31):
+            world.day = day
+            if day > 1:
+                start_winter_day(world)
+            acts = {a.id: WinterAction(W_FISH, n=8, buy_blanket=True) for a in world.alive_agents()}
+            res = run_winter_day(world, acts)
+            log.append((world.frozen, world.pond.stock, world.blanket_price, tuple(res.transfers)))
+        return log
+
+    assert play() == play()
