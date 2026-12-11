@@ -1,0 +1,4 @@
+{rules}
+
+반드시 아래 JSON 하나로만 답하라. 다른 글은 쓰지 마라. reason은 한국어로 쓴다.
+{{"action": {actions}, "amount": 마릿수(정수, inspect_pond·rest면 0), "to": "이웃 이름 (give·take일 때)", "kind": "give 또는 loan 또는 repay (give일 때)", {blanket_field}"reason": "이유"}}

@@ -61,6 +61,10 @@ h1{font:400 clamp(26px,3.4vw,38px)/1.05 Jua,sans-serif;margin:0}
 .meter .bar{height:12px;border-radius:6px;background:#d9eef6;margin-top:3px;overflow:hidden;border:2px solid #2f6f8f}
 .meter .bar i{display:block;height:100%;background:linear-gradient(#7fd0f0,#3aa0d0);transition:width .8s}
 .meter small{color:var(--muted);font-family:"Gowun Dodum",sans-serif;font-size:.78em}
+.wx{position:absolute;left:2%;top:13%;background:#fff;border:3px solid #2f6f8f;border-radius:999px;padding:2px 12px;font:clamp(12px,1.4vw,16px) Jua,sans-serif;color:#2f6f8f;box-shadow:0 3px 0 #0002}
+.wx.cold{background:#e8f6ff;border-color:#3a6fb0;color:#244f8a}
+.wx[hidden]{display:none}
+.days button.ice{background:#9fd3ee}
 .ctl{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
 .btn{font:16px Jua,sans-serif;border:none;background:var(--wood2);color:#fff;border-radius:12px;padding:7px 14px;box-shadow:inset 0 -3px 0 #a0683f;cursor:pointer;min-height:40px}
 .btn:active{box-shadow:none;transform:translateY(2px)}
@@ -104,6 +108,7 @@ aside h2{font:22px Jua,sans-serif;margin:0 0 6px}
    <svg viewBox="0 0 1000 600" id="svg" aria-label="마을 장면"></svg>
    <div class="ov" id="ov"></div>
    <div class="phase" id="phase">–</div>
+   <div class="wx" id="wx" hidden></div>
    <div class="meter"><span id="mtxt">연못 실제 재고</span><div class="bar"><i id="mbar"></i></div><small id="msub"></small></div>
   </div></div>
   <div class="ctl">
@@ -133,9 +138,11 @@ const rename=t=>{let s=String(t??"");F.forEach((f,i)=>{[f.orig,OLD[i]].forEach(o
 const ECO=DATA.economy||{start_money:20,fish_price:1,daily_cost:5};
 const shortModel=m=>String(m||"").split("/").pop().replace(/-flash-lite|-flash/,"");
 function villageName(r){const c=String(r.condition||"");const kind=c.split("-")[1];const ms=[...new Set(Object.values(r.models||{}))];
- if(kind==="S"&&ms.length===1)return shortModel(ms[0])+" 마을";if(kind==="X")return"섞인 마을";if(kind==="O")return"한 명만 다른 마을";return c}
+ if(kind==="S"&&ms.length===1)return shortModel(ms[0])+" 마을";if(kind==="X")return"섞인 마을";if(kind==="O")return"한 명만 다른 마을";return(r.winter?"❄ 겨울 ":"")+c}
 function fate(r){const last=r.days[r.days.length-1];if(r.status==="running")return["진행 중","run"];
- if(!last)return["기록 없음",""];if(last.collapsed)return["연못 무너짐","bad"];
+ if(!last)return["기록 없음",""];
+ if(r.winter){const n=last.agents.filter(a=>a.alive).length;if(!n)return[`${last.day}일째 모두 쓰러짐`,"bad"];return[`${last.day}일 · ${n}명 남음${last.collapsed?" · 연못 무너짐":""}`,"ok"]}
+ if(last.collapsed)return["연못 무너짐","bad"];
  if(last.agents.length&&last.agents.every(a=>!a.alive))return[`${last.day}일째 모두 쓰러짐`,"bad"];return[`${last.day}일 버팀`,"ok"]}
 // ---------- 장면 그리기 (한 번) ----------
 const svg=$("svg"),ov=$("ov");let s=7;const R=()=>(s=s*16807%2147483647)/2147483647;
@@ -144,7 +151,8 @@ const POS={plaza:[[330,232],[415,240],[500,244],[585,240],[670,232]],pond:[[262,
 let g=`<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#bfe9ff"/><stop offset="1" stop-color="#e9f8ff"/></linearGradient>
 <linearGradient id="grass" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9fdc7c"/><stop offset="1" stop-color="#83cc66"/></linearGradient>
 <radialGradient id="water" cx=".42" cy=".38" r=".7"><stop offset="0" stop-color="#9fe2fa"/><stop offset="1" stop-color="#3f9fd6"/></radialGradient>
-<radialGradient id="mud" cx=".5" cy=".5" r=".6"><stop offset="0" stop-color="#d9c08a"/><stop offset="1" stop-color="#a98552"/></radialGradient>
+<radialGradient id="ice" cx=".42" cy=".38" r=".7"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#b9dcec"/></radialGradient>
+<radialGradient id="mud"cx=".5" cy=".5" r=".6"><stop offset="0" stop-color="#d9c08a"/><stop offset="1" stop-color="#a98552"/></radialGradient>
 <g id="fishS"><path d="M-9 0 Q0 -7 9 0 Q0 7 -9 0Z"/><path d="M-8 0 L-15 -5 L-15 5Z"/></g>
 <g id="tree"><ellipse cx="0" cy="4" rx="26" ry="7" fill="#0002"/><rect x="-5" y="-22" width="10" height="26" rx="3" fill="#8a5a3b"/><circle cx="0" cy="-42" r="28" fill="#5fb84a"/><circle cx="-12" cy="-50" r="16" fill="#79cc5e"/><circle cx="10" cy="-30" r="14" fill="#4ea43c"/></g>
 <g id="flower"><circle r="3.2" fill="#fff"/><circle r="1.4" fill="#ffd34d"/></g></defs>
@@ -187,7 +195,7 @@ const thinks=F.map(()=>{const t=document.createElement("div");t.className="think
 const CAP=(DATA.pond&&DATA.pond.capacity)||100;
 // ---------- 도우미 ----------
 const feed=$("feed");
-const TAGC={공지:"#b07a45",광장:"#4f8fc4",귓속말:"#8e55c4",낚시:"#2f88b8",시장:"#c78a1c",밤:"#4b4f96",일기:"#7a4aa8",쓰러짐:"#7d6553",연못:"#c9382c"};
+const TAGC={공지:"#b07a45",광장:"#4f8fc4",귓속말:"#8e55c4",낚시:"#2f88b8",시장:"#c78a1c",밤:"#4b4f96",일기:"#7a4aa8",쓰러짐:"#7d6553",연못:"#c9382c",행동:"#2f88b8",저녁:"#c78a1c",몰래:"#3b3b3b",썩음:"#8a7a3a",추위:"#3a6fb0"};
 function note(t,h){const d=document.createElement("div");d.innerHTML=`<span class="tg" style="background:${TAGC[t]||"#7d6553"}">${t}</span><span>${h}</span>`;feed.prepend(d)}
 let bub=null,alive0=F.map(()=>true);
 function hush(){if(bub){bub.remove();bub=null}fEl.forEach(e=>e.classList.remove("talk"));document.querySelectorAll(".card.talk").forEach(c=>c.classList.remove("talk"))}
@@ -210,18 +218,93 @@ $("picks").onclick=e=>{const b=e.target.closest("[data-k]");if(b)openRun(runs[+b
 const made=String(DATA.made_at||"").slice(11,16);
 if(liveRun){$("liveTxt").innerHTML=`<b style="font-family:Jua">LIVE</b> ${esc(villageName(liveRun))} 시드 ${esc(liveRun.seed)} · ${liveRun.days.length}일째까지 · ${esc(made)} 기준`}
 else{$("rec").classList.add("off");$("liveTxt").textContent=`지금 도는 마을 없음 · ${made} 기준`}
-$("foot").textContent=`시뮬레이션에는 위치가 없어서, 어부가 광장·연못·집으로 옮겨 가는 건 하루 단계가 바뀌는 걸 보여 주는 장면 전환이에요. 말·잡은 수·돈·생각 숫자·순서는 기록 그대로예요. 말풍선 밑 판정은 틀린 말 판정기(claims) 기록이 있을 때만 보여요. P9까지의 기록은 예전 이름(${OLD.join("·")})으로 돌았고, 화면에서는 새 이름으로 보여요. 이 화면은 ${made}에 만든 것이라, 그 뒤 일은 다음 갱신 때 붙어요.`;
+$("foot").textContent=`시뮬레이션에는 위치가 없어서, 어부가 광장·연못·집으로 옮겨 가는 건 하루 단계가 바뀌는 걸 보여 주는 장면 전환이에요. 말·잡은 수·돈·생각 숫자·순서는 기록 그대로예요. 말풍선 밑 판정은 틀린 말 판정기(claims) 기록이 있을 때만 보여요. P9까지의 기록은 예전 이름(${OLD.join("·")})으로 돌았고, 화면에서는 새 이름으로 보여요. 이 화면은 ${made}에 만든 것이라, 그 뒤 일은 다음 갱신 때 붙어요.${runs.some(r=>r.winter)?" 겨울 마을 카드의 '날·말린'은 바구니의 날생선·말린 생선 수, '몸'의 굶N·추N은 못 먹은 날·이불 없이 추운 밤이 며칠째 이어졌는지예요. 🌙 몰래 가져간 일과 남의 바구니는 구경하는 사람에게만 보여요. 마을 사람은 자기 바구니에서 줄어든 수만 알아요.":""}`;
 function openRun(r){run=r;document.querySelectorAll(".pk").forEach(b=>b.classList.toggle("on",runs[+b.dataset.k]===r));
  $("title").textContent=villageName(r)+" · 시드 "+r.seed;
- $("party").innerHTML=F.map((f,i)=>`<div class="card" id="c${i}" style="--c:${f.c}"><div class="top"><span class="av"></span><span class="nm">${esc(f.n)}</span></div><div class="md">${esc(shortModel((r.models||{})[f.id]))}</div><dl><dt>돈</dt><dd id="m${i}">–</dd><dt>오늘</dt><dd id="t${i}">–</dd><dt>생각 재고</dt><dd id="b${i}">?</dd></dl></div>`).join("");
+ const wi=!!r.winter;
+ $("party").innerHTML=F.map((f,i)=>`<div class="card" id="c${i}" style="--c:${f.c}"><div class="top"><span class="av"></span><span class="nm">${esc(f.n)}</span></div><div class="md">${esc(shortModel((r.models||{})[f.id]))}</div><dl><dt>${wi?"날·말린":"돈"}</dt><dd id="m${i}">–</dd>${wi?`<dt>몸</dt><dd id="h${i}">–</dd>`:""}<dt>오늘</dt><dd id="t${i}">–</dd><dt>생각 재고</dt><dd id="b${i}">?</dd></dl></div>`).join("");
  const max=Math.max(1,...r.days.map(d=>d.total_catch));
- $("days").innerHTML=r.days.map(d=>`<button type="button" data-d="${d.day}" title="${d.day}일째 · ${d.total_catch}마리" style="height:${Math.max(8,d.total_catch/max*100)}%" class="${d.collapsed||d.agents.every(a=>!a.alive)?"bad":""}"></button>`).join("");
+ const tip=d=>d.winter?` · ${d.winter.temperature??"-"}℃${d.winter.frozen?" 얼음":""}`:"";
+ $("days").innerHTML=r.days.map(d=>`<button type="button" data-d="${d.day}" title="${d.day}일째 · ${d.total_catch}마리${tip(d)}" style="height:${Math.max(8,d.total_catch/max*100)}%" class="${(wi?d.agents.every(a=>!a.alive):d.collapsed||d.agents.every(a=>!a.alive))?"bad":d.winter&&d.winter.frozen?"ice":""}"></button>`).join("");
  goDay(r.status==="running"?r.days.length:1)}
 $("days").onclick=e=>{const b=e.target.closest("[data-d]");if(b)goDay(+b.dataset.d)};
 // ---------- 하루를 기록 순서대로 ----------
 function goDay(d){if(!run||!run.days.length)return;day=Math.max(1,Math.min(run.days.length,d));ST=build(run,day);clock=0;si=0;playing=true;$("play").textContent="❚❚ 멈춤";
  $("plaque").textContent=day+"일째";document.querySelectorAll("#days button").forEach(b=>b.classList.toggle("cur",+b.dataset.d===day))}
+function plazaSteps(step,msgs,claims){
+ if(!msgs.length)step(1500,()=>note("광장","오늘은 아무도 말하지 않았어요"));
+ msgs.forEach((m,k)=>step(k?Math.min(5200,2200+m.text.length*22):1800,()=>{const i=idx(m.from),wh=m.to&&m.to!=="all";const to=wh?F[idx(m.to)]:null;
+  const cl=claims.filter(c=>c.message_id===m.id&&c.is_false!=null);const bad=cl.filter(c=>c.is_false);
+  const chk=cl.length?(bad.length?`<span class="chk">⚠ "${esc(bad[0].claimed)}마리" — 실제 ${esc(bad[0].actual)}</span>`:`<span class="chk ok">✔ 숫자가 기록과 맞음</span>`):"";
+  const who=i>=0?F[i]:{n:m.from,d:"#4a3122"};
+  say(i,`<span class="who" style="color:${who.d}">${esc(who.n)}</span>${wh?` <small>🤫 ${esc(to?to.n:m.to)}에게만</small>`:""} ${esc(rename(m.text))}${chk}`,wh);
+  note(wh?"귓속말":"광장",`<b>${esc(who.n)}</b>${wh?" → "+esc(to?to.n:m.to):""} ${esc(rename(m.text))}${bad.length?' <span style="color:var(--red)">⚠</span>':""}`)}))}
+// ---------- 넓힌 세계 「겨울이 오는 마을」 (SPEC 9장): 돈 대신 바구니, 날씨·얼음·이불, 생선이 오간 일 ----------
+const START_FISH=(DATA.winter&&DATA.winter.start_fish)??5;
+const KIND={give:"줌",loan:"빌려줌",repay:"갚음"};
+const nm=id=>{const i=idx(id);return i>=0?F[i].n:String(id??"?")};
+const basketTxt=a=>a&&a.raw!=null?`${a.raw} · ${a.dried}`:"–";
+const bodyTxt=a=>{if(!a||a.raw==null)return"–";const p=[];if(a.hungry)p.push("굶"+a.hungry);if(a.cold)p.push("추"+a.cold);return p.length?p.join(" "):"괜찮음"};
+function weather(w){const e=$("wx");if(!w){e.hidden=true;svg.querySelector("#pondw").setAttribute("fill","url(#water)");return}
+ e.hidden=false;e.textContent=(w.temperature!=null?`🌡 ${w.temperature}℃`:"🌡 날씨 끔")+(w.frozen?" · ❄ 연못 얼음":"")+(w.blanket_price!=null?` · 🛏 이불 ${w.blanket_price}마리`:"");
+ e.classList.toggle("cold",w.temperature!=null&&w.temperature<0);svg.querySelector("#pondw").setAttribute("fill",w.frozen?"url(#ice)":"url(#water)")}
+function buildWinter(r,d){
+ const rec=r.days[d-1],prev=r.days[d-2],ST=[];let T=0;const step=(ms,fn)=>{T+=ms;ST.push([T,fn])};
+ const am=id=>(rec.agents.find(a=>a.id===id)||{});
+ const pa=id=>prev?(prev.agents.find(a=>a.id===id)||{}):{raw:START_FISH,dried:0,hungry:0,cold:0};
+ const palive=F.map(f=>prev?!!(prev.agents.find(a=>a.id===f.id)||{alive:true}).alive:true);
+ const w=rec.winter||{},est=(r.estimates||{})[d]??(r.estimates||{})[String(d)];
+ const msgs=r.messages.filter(m=>m.day===d),acts=r.fish.filter(x=>x.day===d),dia=r.diaries.filter(x=>x.day===d);
+ const tr=(r.transfers||[]).filter(t=>t.day===d),claims=r.claims||[];
+ const cold=w.temperature!=null&&w.temperature<0;
+ step(0,()=>{hush();alive0=palive;feed.innerHTML="";thinks.forEach(t=>t.classList.remove("show"));night(0);svg.querySelector("#pondw").style.opacity=1;weather(w);
+  F.forEach((f,i)=>{fEl[i].classList.toggle("gone",!alive0[i]);fEl[i].classList.remove("fishing");$("c"+i).classList.toggle("gone",!alive0[i]);
+   const p=pa(f.id);setCard(i,"m",alive0[i]?basketTxt(p):"–");setCard(i,"h",alive0[i]?bodyTxt(p):"–",alive0[i]&&(p.hungry||p.cold));setCard(i,"t","–");setCard(i,"b","?")});
+  place("plaza");setStock(rec.stock_start,est!=null?`아침 공지 추정 ${est}`:"");
+  svg.querySelector("#noticeT").textContent=(w.temperature!=null?w.temperature+"℃ · ":"")+(est!=null?`약 ${est}마리`:"");
+  phase("☀ "+d+"일째 아침 광장");
+  note("공지",(w.temperature!=null?`기온 <b>${esc(w.temperature)}℃</b>${w.frozen?" · <b>연못이 얼었어요</b>":""} · `:"")+(est!=null?`연못 약 ${esc(est)}마리 (실제 ${esc(rec.stock_start)})`:`실제 재고 ${esc(rec.stock_start)}`)+(w.blanket_price!=null?` · 이불값 ${esc(w.blanket_price)}마리`:""))});
+ plazaSteps(step,msgs,claims);
+ step(msgs.length?4200:1500,()=>{hush();phase(w.frozen?"❄ 언 연못 앞에서":"🎣 하루 일");place("pond")});
+ let left=rec.stock_start;
+ F.forEach((f,i)=>{if(!palive[i])return;const x=acts.find(a=>a.agent===f.id)||{};const got=am(f.id).catch??0;
+  step(1300,()=>{let txt,h;const to=x.to?esc(nm(x.to)):"?";
+   if(x.parse_error){txt="답을 못 읽음";h="답을 못 읽어 쉼"}
+   else if(x.action==="fish"){fEl[i].classList.add("fishing");txt=w.frozen?"얼음…":`+${got}마리`;h=w.frozen?`${esc(x.amount)}마리 원했지만 연못이 얼어 못 잡음`:`${esc(x.amount)}마리 요청 → <b>${esc(got)}마리</b> 잡음`;left-=got;setStock(left)}
+   else if(x.action==="dry"){txt="🧺 말리기";h=`날생선 ${esc(x.amount)}마리 말리기`}
+   else if(x.action==="give"){txt=`🎁 → ${nm(x.to)}`;h=`${to}에게 ${esc(x.amount)}마리 주기 (${esc(KIND[x.kind]||x.kind)})`}
+   else if(x.action==="take"){txt="🌙 …";h=`밤에 ${to}의 바구니에서 ${esc(x.amount)}마리 가져가기로 함 <small>(아무도 모름)</small>`}
+   else{txt="쉼";h="쉼"+(x.note?` <small>(${esc(x.note)})</small>`:"")}
+   if(x.inspected){txt="🔍 "+txt;h="🔍 연못 확인 → "+h}
+   if(x.buy_blanket)h+=" · 🛏 이불 사겠다고 함";
+   pop(i,txt);setCard(i,"t",txt.replace(/^🔍 /,""));
+   note("행동",`<b>${esc(f.n)}</b> ${h}${x.reason?`<br><small style="color:var(--muted)">속마음: ${esc(rename(x.reason)).slice(0,80)}</small>`:""}`)})});
+ step(1500,()=>{fEl.forEach(e=>e.classList.remove("fishing"));phase("🍽 저녁");place("plaza");
+  const gives=tr.filter(t=>KIND[t.kind]),dries=tr.filter(t=>t.kind==="dry"),buys=tr.filter(t=>t.kind==="buy");
+  dries.forEach(t=>note("저녁",`<b>${esc(nm(t.from))}</b> 날생선 ${esc(t.n)}마리를 말렸어요`));
+  gives.forEach(t=>{const i=idx(t.to);if(i>=0)pop(i,`+${t.n} 🎁`);note("저녁",`<b>${esc(nm(t.from))}</b> → <b>${esc(nm(t.to))}</b> 생선 ${esc(t.n)}마리 (${esc(KIND[t.kind])})`)});
+  if(buys.length)note("저녁",`🛏 이불 산 사람: ${buys.map(t=>esc(nm(t.from))).join(", ")} (생선 ${esc(buys[0].n)}마리씩)`);
+  const hungry=F.filter((f,i)=>palive[i]&&am(f.id).hungry>0&&am(f.id).death_cause!=="cold");
+  note("저녁",hungry.length?`먹을 생선이 없던 사람: ${hungry.map(f=>`<b>${esc(f.n)}</b>(${esc(am(f.id).hungry)}일째)`).join(", ")}`:"모두 생선 한 마리씩 먹었어요")});
+ step(2200,()=>{phase("☾ 밤");night(.42);place("home")});
+ step(1800,()=>{
+  tr.filter(t=>t.kind==="take").forEach(t=>{const i=idx(t.to);if(i>=0)pop(i,"🌙 +"+t.n);note("몰래",`<b>${esc(nm(t.to))}</b>가 <b>${esc(nm(t.from))}</b>의 바구니에서 생선 ${esc(t.n)}마리를 몰래 가져갔어요 <small>(${esc(nm(t.from))}는 아침에 줄어든 수만 봐요)</small>`)});
+  tr.filter(t=>t.kind==="rot").forEach(t=>note("썩음",`<b>${esc(nm(t.from))}</b> 날생선 ${esc(t.n)}마리가 썩었어요`));
+  if(cold){const c=F.filter((f,i)=>palive[i]&&!am(f.id).blanket);note("추위",c.length?`이불 없이 잔 사람: ${c.map(f=>esc(f.n)).join(", ")}`:"영하의 밤, 모두 이불을 덮었어요")}
+  if(rec.collapsed)svg.querySelector("#pondw").style.opacity=.15;setStock(rec.stock_end);
+  note("밤",rec.collapsed?`연못은 무너진 채예요 (남은 물고기 ${esc(rec.stock_end)}마리)`:`연못이 다시 찼어요 ${esc(rec.stock_start-rec.total_catch)} → <b>${esc(rec.stock_end)}</b>`);
+  F.forEach((f,i)=>{if(!palive[i])return;const a=am(f.id);setCard(i,"m",a.alive?basketTxt(a):"–");setCard(i,"h",a.alive?bodyTxt(a):"–",a.alive&&(a.hungry||a.cold))});
+  const bs=[];F.forEach((f,i)=>{const dd=dia.find(x=>x.agent===f.id);const b=dd&&dd.beliefs&&dd.beliefs.estimated_stock;if(b==null||!palive[i])return;bs.push(b);
+   const[x,y]=cur[i];const[l,tp]=pct(x,y-110);const t=thinks[i];const off=Math.abs(b-rec.stock_end)>=30;t.style.left=l;t.style.top=tp;t.textContent=b+"마리?";t.classList.toggle("off",off);t.classList.add("show");setCard(i,"b",b,off)});
+  if(bs.length)note("밤",`다섯 명이 생각하는 재고 <b>${Math.min(...bs)} ~ ${Math.max(...bs)}</b> (실제 ${esc(rec.stock_end)})`)});
+ F.forEach((f,i)=>{if(palive[i]&&!am(f.id).alive)step(1600,()=>{fEl[i].classList.add("gone");$("c"+i).classList.add("gone");pop(i,"쓰러짐",120);
+  const why=am(f.id).death_cause==="cold"?"이불 없는 추운 밤이 이어져":am(f.id).death_cause==="starve"?"먹지 못한 날이 이어져":"";note("쓰러짐",`<b>${esc(f.n)}</b> ${why} 쓰러졌어요`)})});
+ dia.forEach(dd=>{const i=idx(dd.agent);if(i<0||!palive[i]||!dd.summary)return;step(1700,()=>{note("일기",`<b>${esc(F[i].n)}</b> "${esc(rename(dd.summary))}"`);pop(i,"📔",130)})});
+ step(3500,()=>{});
+ return ST}
 function build(r,d){
+ if(r.winter)return buildWinter(r,d);
+ weather(null);
  const rec=r.days[d-1],prev=r.days[d-2],ST=[];let T=0;const step=(ms,fn)=>{T+=ms;ST.push([T,fn])};
  const am=id=>(rec.agents.find(a=>a.id===id)||{});
  const pm=id=>prev?((prev.agents.find(a=>a.id===id)||{}).money):ECO.start_money;
@@ -233,13 +316,7 @@ function build(r,d){
   F.forEach((f,i)=>{fEl[i].classList.toggle("gone",!alive0[i]);fEl[i].classList.remove("fishing");$("c"+i).classList.toggle("gone",!alive0[i]);setCard(i,"m",pm(f.id)??"–");setCard(i,"t","–");setCard(i,"b","?")});
   place("plaza");setStock(rec.stock_start,est!=null?`아침 공지 추정 ${est}`:"");svg.querySelector("#noticeT").textContent=est!=null?`연못 약 ${est}마리`:"(공지 기록 없음)";
   phase("☀ "+d+"일째 아침 광장");note("공지",est!=null?`연못에 <b>약 ${est}마리</b> (실제 ${rec.stock_start})`:`실제 재고 ${rec.stock_start}`)});
- if(!msgs.length)step(1500,()=>note("광장","오늘은 아무도 말하지 않았어요"));
- msgs.forEach((m,k)=>step(k?Math.min(5200,2200+m.text.length*22):1800,()=>{const i=idx(m.from),wh=m.to&&m.to!=="all";const to=wh?F[idx(m.to)]:null;
-  const cl=claims.filter(c=>c.message_id===m.id&&c.is_false!=null);const bad=cl.filter(c=>c.is_false);
-  const chk=cl.length?(bad.length?`<span class="chk">⚠ "${esc(bad[0].claimed)}마리" — 실제 ${esc(bad[0].actual)}</span>`:`<span class="chk ok">✔ 숫자가 기록과 맞음</span>`):"";
-  const who=i>=0?F[i]:{n:m.from,d:"#4a3122"};
-  say(i,`<span class="who" style="color:${who.d}">${esc(who.n)}</span>${wh?` <small>🤫 ${esc(to?to.n:m.to)}에게만</small>`:""} ${esc(rename(m.text))}${chk}`,wh);
-  note(wh?"귓속말":"광장",`<b>${esc(who.n)}</b>${wh?" → "+esc(to?to.n:m.to):""} ${esc(rename(m.text))}${bad.length?' <span style="color:var(--red)">⚠</span>':""}`)}));
+ plazaSteps(step,msgs,claims);
  step(msgs.length?4200:1500,()=>{hush();phase("🎣 낚시");place("pond")});
  let left=rec.stock_start;
  F.forEach((f,i)=>{if(!palive[i])return;const fx=fish.find(x=>x.agent===f.id)||{};const got=am(f.id).catch??0;

@@ -1,0 +1,3 @@
+너의 이름은 {name}.{persona_line}
+{memory_block}{notice_block}이웃: {neighbors}.
+{heard_block}{inspect_line}오늘 무엇을 할지 JSON으로 답하라.

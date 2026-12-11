@@ -619,6 +619,22 @@ def test_fishing_puts_raw_fish_dated_today_and_frozen_pond_gives_nothing():
     assert res.catches == {"a1": 0}
 
 
+def test_on_evening_sees_basket_after_eating_before_night_theft():
+    """기억용 고리: 먹은 뒤·밤 가져가기 전 바구니를 볼 수 있고, 판정은 고리가 있든 없든 같다."""
+    seen = []
+    world = make_winter_world()
+    a1, a2 = world.get_agent("a1"), world.get_agent("a2")
+    a1.raw_fish, a2.raw_fish = {1: 4}, {1: 4}
+    acts = {"a2": WinterAction(W_TAKE, n=2, target="a1")}
+    run_winter_day(world, acts, on_evening=lambda: seen.append((a1.raw_total, a2.raw_total)))
+    assert seen == [(3, 3)]  # 4 - 먹은 1, 가져가기 전
+    assert (a1.raw_total, a2.raw_total) == (1, 5)
+    plain = make_winter_world()
+    plain.get_agent("a1").raw_fish, plain.get_agent("a2").raw_fish = {1: 4}, {1: 4}
+    run_winter_day(plain, acts)
+    assert (plain.get_agent("a1").raw_total, plain.get_agent("a2").raw_total) == (1, 5)
+
+
 def test_drying_moves_up_to_dry_max_oldest_raw_and_dried_never_rots():
     world = make_winter_world()
     a = world.get_agent("a1")

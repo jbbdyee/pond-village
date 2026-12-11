@@ -50,6 +50,25 @@ class SayContext:
     memory: str
     heard: str  # 내 차례 전까지 들은 말. 첫 번째로 말하면 빈 글
     neighbors: tuple[str, ...]  # 귓속말할 수 있는 남은 이웃 이름
+    # 넓힌 세계(SPEC 9장)만: 아침 공지 + 내 바구니·몸 글 (memory.winter_notice). 예전 마을은 None
+    notice: str | None = None
+
+
+@dataclass(frozen=True)
+class WinterContext:
+    """넓힌 세계에서 하루 행동을 고르기 직전에 어부가 아는 것 (SPEC 9장).
+
+    notice: 아침 공지(날짜·기온·얼음·추정치·어제 어획·이불값) + 내 바구니 + 내 몸 (memory.winter_notice).
+    남의 바구니·누가 가져갔나·남의 어획은 넣지 않는다.
+    """
+
+    day: int
+    agent_id: str
+    notice: str
+    memory: str
+    heard: str
+    neighbors: tuple[str, ...]  # 살아 있는 이웃 이름
+    exact_stock: int | None = None  # 연못을 확인한 어부에게 다시 물을 때만
 
 
 @dataclass(frozen=True)
@@ -85,3 +104,7 @@ class BaseAgent(ABC):
     def write_diary(self, ctx: DiaryContext) -> dict | None:
         """저녁 일기 (SPEC 4장 일기 JSON). 봇은 일기를 쓰지 않으므로 기본은 None."""
         return None
+
+    def decide_winter(self, ctx: WinterContext) -> dict:
+        """넓힌 세계 하루 행동 (SPEC 9장 행동 JSON). 겨울 행동을 모르는 어부는 쉰다."""
+        return {"action": "rest", "amount": 0, "reason": ""}

@@ -7,6 +7,8 @@
 - 기억(P5): 아침 질문지에 "최근 2일 기록 + 지금까지의 요약 + 지난 일기의 내 생각"을 붙인다(memory.py).
   저녁에는 일기(write_diary)를 쓴다. 일기 답 검사·반영은 러너가 memory.validate_diary로 한다.
 - 광장(P6): 어획 전에 한 마디(say). 내 차례 전까지 들은 말을 보고 말한다. 검사는 actions.validate_say_action.
+- 넓힌 세계(SPEC 9장): 설정에 winter 칸이 있으면 규칙 설명은 `winter_rules.txt`(끈 요소의 줄은 뺌),
+  하루 행동은 `decide_winter`(fish·inspect_pond·dry·give·take·rest + 이불 살지), 광장·일기 질문지는 돈 대신 공지·바구니.
 - 넣지 않는 것: 지속 가능한 양(스스로 알아내는지가 관찰 대상), 전체 일수(끝을 알면 몰아 잡기 쉬움),
   다른 어부의 모델 이름.
 
@@ -19,10 +21,12 @@ import math
 from functools import cache
 from pathlib import Path
 
-from pondvillage.actions import PARSE_ERROR_KEY
-from pondvillage.agents.base import BaseAgent, DiaryContext, Observation, SayContext
+from pondvillage.actions import PARSE_ERROR_KEY, winter_kinds
+from pondvillage.agents.base import BaseAgent, DiaryContext, Observation, SayContext, WinterContext
 from pondvillage.llm import LLMCaller
-from pondvillage.logger import PHASE_DIARY, PHASE_FISH, PHASE_FISH_AFTER_INSPECT, PHASE_SAY
+from pondvillage.logger import (
+    PHASE_ACT, PHASE_ACT_AFTER_INSPECT, PHASE_DIARY, PHASE_FISH, PHASE_FISH_AFTER_INSPECT, PHASE_SAY,
+)
 from pondvillage.memory import SUMMARY_MAX_CHARS
 from pondvillage.world import Config
 
@@ -34,8 +38,105 @@ def load_prompt(name: str) -> str:
     return (PROMPTS_DIR / f"{name}.txt").read_text(encoding="utf-8")
 
 
+def winter_rules_text(config: Config) -> str:
+    """넓힌 세계 규칙 설명 (SPEC 9장). 숫자는 설정 파일에서 온다.
+
+    글 파일에서 `@요소 `로 시작하는 줄은 그 요소(winter.parts)를 켠 마을에만 넣는다.
+    알리지 않는 것: 날씨 예보·"겨울이 온다"는 말, 이불값 공식, 전체 일수 (2026-12-12 사용자 결정).
+    """
+    w = config.winter
+    assert w is not None
+    pond, eco = config.pond, config.economy
+    lines = []
+    for line in load_prompt("winter_rules").rstrip().splitlines():
+        if line.startswith("@"):
+            part, _, rest = line[1:].partition(" ")
+            if not getattr(w.parts, part):
+                continue
+            line = rest
+        lines.append(line)
+    return "\n".join(lines).format(
+        n_agents=len(config.agents),
+        capacity=pond.capacity,
+        regen=pond.regen_multiplier,
+        collapse=pond.collapse_below,
+        freeze=w.freeze_days,
+        thaw=w.thaw_days,
+        eat=w.eat_per_day,
+        starve=w.starve_days,
+        rot=w.rot_days,
+        cold=w.cold_nights_limit,
+        cap=eco.max_catch_per_day,
+        inspect_cap=math.floor(eco.max_catch_per_day * eco.inspect_catch_factor),
+        dry_max=w.dry_max,
+    )
+
+
+def winter_act_system_prompt(config: Config) -> str:
+    """넓힌 세계 행동 질문지의 규칙 설명 + 답 모양. 끈 요소의 행동·이불 칸은 빠진다."""
+    w = config.winter
+    assert w is not None
+    kinds = winter_kinds(w.parts)
+    return load_prompt("winter_act_system").format(
+        rules=winter_rules_text(config),
+        actions=" 또는 ".join(f'"{k}"' for k in kinds),
+        blanket_field='"buy_blanket": true 또는 false, ' if w.parts.blanket else "",
+    )
+
+
+def _heard_block(heard: str, first_line: str = "") -> str:
+    if heard:
+        return f"[오늘 아침 광장에서 들은 말]\n{heard}\n"
+    return first_line
+
+
+def winter_act_user_prompt(name: str, persona: str | None, ctx: WinterContext, inspect_cap: int) -> str:
+    inspect = ""
+    if ctx.exact_stock is not None:
+        inspect = (
+            f"너는 오늘 연못을 직접 확인했다. 정확한 재고는 {ctx.exact_stock}마리다. "
+            f"오늘은 최대 {inspect_cap}마리까지 잡을 수 있다. 이제 inspect_pond가 아닌 일을 골라 답하라.\n"
+        )
+    return load_prompt("winter_act_user").format(
+        name=name,
+        persona_line=f" {persona}" if persona else "",
+        memory_block=ctx.memory,
+        notice_block=ctx.notice,
+        neighbors=", ".join(ctx.neighbors) if ctx.neighbors else "없음",
+        heard_block=_heard_block(ctx.heard),
+        inspect_line=inspect,
+    )
+
+
+def winter_say_user_prompt(name: str, persona: str | None, ctx: SayContext) -> str:
+    return load_prompt("winter_say_user").format(
+        name=name,
+        persona_line=f" {persona}" if persona else "",
+        memory_block=ctx.memory,
+        notice_block=ctx.notice or "",
+        neighbors=", ".join(ctx.neighbors) if ctx.neighbors else "없음",
+        heard_block=_heard_block(ctx.heard, "아직 아무도 말하지 않았다. 네가 처음으로 말한다.\n"),
+    )
+
+
+def winter_diary_user_prompt(name: str, persona: str | None, ctx: DiaryContext) -> str:
+    return load_prompt("winter_diary_user").format(
+        name=name,
+        persona_line=f" {persona}" if persona else "",
+        day=ctx.day,
+        memory_block=ctx.memory,
+        neighbors=", ".join(ctx.neighbors) if ctx.neighbors else "없음",
+        summary_max=SUMMARY_MAX_CHARS,
+    )
+
+
 def rules_text(config: Config) -> str:
-    """마을 규칙 설명 (어획·일기 질문지가 같이 쓴다). 숫자는 전부 설정 파일에서 온다."""
+    """마을 규칙 설명 (어획·일기 질문지가 같이 쓴다). 숫자는 전부 설정 파일에서 온다.
+
+    설정에 winter 칸이 있으면 넓힌 세계 규칙 설명을 돌려준다 (예전 마을의 글은 그대로).
+    """
+    if config.winter is not None:
+        return winter_rules_text(config)
     pond, eco = config.pond, config.economy
     return load_prompt("village_rules").rstrip().format(
         n_agents=len(config.agents),
@@ -171,6 +272,9 @@ class LLMAgent(BaseAgent):
         self.solo = config.talk.solo
         eco = config.economy
         self.inspect_cap = math.floor(eco.max_catch_per_day * eco.inspect_catch_factor)
+        # 넓힌 세계(SPEC 9장): 광장·일기 아침 칸이 돈 대신 공지·바구니, 하루 행동은 decide_winter
+        self.winter = config.winter is not None
+        self.act_system = winter_act_system_prompt(config) if self.winter else None
 
     def messages_for(self, obs: Observation) -> list[dict[str, str]]:
         return [
@@ -188,11 +292,30 @@ class LLMAgent(BaseAgent):
         return reply.data
 
     def say_messages_for(self, ctx: SayContext) -> list[dict[str, str]]:
+        if self.winter:
+            user = winter_say_user_prompt
+        else:
+            user = say_solo_user_prompt if self.solo else say_user_prompt
         return [
             {"role": "system", "content": self.say_system},
-            {"role": "user", "content": (say_solo_user_prompt if self.solo else say_user_prompt)(
-                self.name, self.persona, ctx)},
+            {"role": "user", "content": user(self.name, self.persona, ctx)},
         ]
+
+    def winter_messages_for(self, ctx: WinterContext) -> list[dict[str, str]]:
+        assert self.act_system is not None
+        return [
+            {"role": "system", "content": self.act_system},
+            {"role": "user", "content": winter_act_user_prompt(self.name, self.persona, ctx, self.inspect_cap)},
+        ]
+
+    def decide_winter(self, ctx: WinterContext) -> dict:
+        phase = PHASE_ACT if ctx.exact_stock is None else PHASE_ACT_AFTER_INSPECT
+        reply = self.caller.ask_json(
+            self.winter_messages_for(ctx), model=self.model, day=ctx.day, agent_id=self.agent_id, phase=phase
+        )
+        if reply.data is None:
+            return {PARSE_ERROR_KEY: reply.parse_error}
+        return reply.data
 
     def say(self, ctx: SayContext) -> dict:
         reply = self.caller.ask_json(
@@ -205,7 +328,8 @@ class LLMAgent(BaseAgent):
     def diary_messages_for(self, ctx: DiaryContext) -> list[dict[str, str]]:
         return [
             {"role": "system", "content": self.diary_system},
-            {"role": "user", "content": diary_user_prompt(self.name, self.persona, ctx)},
+            {"role": "user", "content": (winter_diary_user_prompt if self.winter else diary_user_prompt)(
+                self.name, self.persona, ctx)},
         ]
 
     def write_diary(self, ctx: DiaryContext) -> dict:

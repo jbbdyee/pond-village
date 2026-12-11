@@ -1,0 +1,350 @@
+"""넓힌 세계 구현 테스트 (SPEC 9장): 행동 검사, 질문지, 아침 공지·기억 글, 가짜 AI로 하루·여러 날, 기록, 화면 데이터."""
+
+import copy
+import json
+from pathlib import Path
+
+import yaml
+
+from pondvillage import export as ex
+from pondvillage import logger as lg
+from pondvillage import memory
+from pondvillage.actions import (
+    PARSE_ERROR_KEY, W_DRY, W_FISH, W_GIVE, W_REST, W_TAKE, validate_winter_action, winter_kinds,
+)
+from pondvillage.agents.llm_agent import build_llm_agents, rules_text, winter_act_system_prompt, winter_rules_text
+from pondvillage.llm import JsonReply
+from pondvillage.runner import END_ALL_LEFT, END_DAYS, format_winter_actions, format_winter_table, run
+from pondvillage.world import WinterParts, World, config_from_dict, load_config
+
+ROOT = Path(__file__).resolve().parent.parent
+WINTER_YAML = ROOT / "configs" / "winter.yaml"
+BASE_V1 = ROOT / "configs" / "base_v1.yaml"
+IDS = ["agent_01", "agent_02", "agent_03", "agent_04", "agent_05"]
+NAME_TO_ID = {"김사과": "agent_01", "반하나": "agent_02", "이멜론": "agent_03", "최자두": "agent_04", "신레몬": "agent_05"}
+ALL = set(IDS)
+KINDS = winter_kinds(WinterParts())
+
+
+def winter_raw(**parts):
+    raw = yaml.safe_load(WINTER_YAML.read_text(encoding="utf-8"))
+    raw = copy.deepcopy(raw)
+    raw["winter"]["parts"].update(parts)
+    return raw
+
+
+def check(raw, actor="agent_01", alive=ALL, kinds=KINDS, cap=20, frozen=False, blanket_on=True, allow_inspect=True):
+    return validate_winter_action(
+        raw, actor, NAME_TO_ID, set(alive), kinds=kinds, cap=cap, dry_max=5,
+        blanket_on=blanket_on, frozen=frozen, allow_inspect=allow_inspect,
+    )
+
+
+# ---------------------------------------------------------------- 행동 검사 (actions.py)
+
+
+def test_fish_and_dry_are_cut_to_their_caps():
+    d = check({"action": "fish", "amount": 30, "buy_blanket": True, "reason": "r"})
+    assert (d.action.kind, d.action.n, d.action.buy_blanket, d.clamped) == (W_FISH, 20, True, True)
+    d = check({"action": "dry", "amount": 8})
+    assert (d.action.kind, d.action.n, d.clamped) == (W_DRY, 5, True)
+    d = check({"action": "fish", "amount": -3})
+    assert (d.action.n, d.clamped) == (0, True)
+
+
+def test_give_by_name_with_mark_and_take_by_name():
+    d = check({"action": "give", "amount": 2, "to": "반하나", "kind": "loan"})
+    assert (d.action.kind, d.action.target, d.action.give_kind, d.clamped) == (W_GIVE, "agent_02", "loan", False)
+    assert check({"action": "give", "amount": 1, "to": "반하나", "kind": "갚음"}).action.give_kind == "repay"
+    d = check({"action": "give", "amount": 1, "to": "반하나", "kind": "선물"})
+    assert (d.action.give_kind, d.clamped) == ("give", True)
+    d = check({"action": "take", "amount": 50, "to": "agent_03"})
+    assert (d.action.kind, d.action.target, d.action.n, d.clamped) == (W_TAKE, "agent_03", 50, False)
+
+
+def test_bad_target_becomes_rest_but_keeps_blanket():
+    for to in ["철수", "김사과", "", None]:
+        d = check({"action": "take", "amount": 1, "to": to, "buy_blanket": True})
+        assert (d.action.kind, d.action.buy_blanket, d.clamped, d.parse_error) == (W_REST, True, True, None), to
+        assert d.note.startswith("모르는 상대")
+    d = check({"action": "give", "amount": 1, "to": "반하나"}, alive={"agent_01", "agent_03"})
+    assert d.action.kind == W_REST  # 반하나는 이미 쓰러졌다
+
+
+def test_frozen_pond_and_inspect_twice():
+    d = check({"action": "inspect_pond"}, frozen=True)
+    assert (d.action.kind, d.inspect, d.clamped) == (W_REST, False, True)
+    d = check({"action": "fish", "amount": 10}, frozen=True)
+    assert (d.action.kind, d.action.n, d.note) == (W_FISH, 10, "언 연못")  # 0마리 판정은 규칙 엔진이
+    d = check({"action": "inspect_pond", "buy_blanket": True})
+    assert d.inspect and d.action.buy_blanket
+    d = check({"action": "inspect_pond"}, allow_inspect=False)
+    assert (d.action.kind, d.inspect, d.clamped, d.parse_error) == (W_REST, False, False, None)
+
+
+def test_parse_errors_rest_without_blanket():
+    for raw in [None, "fish", {PARSE_ERROR_KEY: "json"}, {"action": "swim"}, {"action": "fish", "amount": "10"}]:
+        d = check(raw if not isinstance(raw, dict) else {**raw, "buy_blanket": True})
+        assert d.parse_error and d.action.kind == W_REST and not d.action.buy_blanket, raw
+        assert d.as_json() == {}
+
+
+def test_blanket_answer_must_be_bool_and_off_part_never_buys():
+    d = check({"action": "rest", "buy_blanket": "yes"})
+    assert (d.action.buy_blanket, d.clamped) == (False, True)
+    assert not check({"action": "rest", "buy_blanket": True}, blanket_on=False).action.buy_blanket
+
+
+def test_switched_off_actions_become_rest():
+    kinds = winter_kinds(WinterParts(take=False, drying=False))
+    assert "take" not in kinds and "dry" not in kinds and "give" in kinds
+    d = check({"action": "take", "amount": 1, "to": "반하나"}, kinds=kinds)
+    assert (d.action.kind, d.clamped) == (W_REST, True)
+
+
+def test_as_json_keeps_target_mark_and_note():
+    assert check({"action": "give", "amount": 2, "to": "반하나", "kind": "loan"}).as_json() == {
+        "action": "give", "amount": 2, "to": "agent_02", "kind": "loan", "buy_blanket": False}
+    assert check({"action": "inspect_pond"}).as_json()["action"] == "inspect_pond"
+
+
+# ---------------------------------------------------------------- 질문지
+
+
+def test_winter_rules_list_numbers_and_not_the_secrets():
+    text = winter_rules_text(load_config(WINTER_YAML))
+    for part in ("돈이 없고", "3일이 지난 밤에 썩어", "하루 최대 5마리 말린다", "영하인 날이 2일 이어지면 연못이 언다",
+                 "영상인 날이 2일 이어지면 녹는다", "이불 없이 추운 밤이 3일", "먹지 못한 날이 3일",
+                 "상대는 아침에 줄어든 수만 본다", "빌려줌(loan)", "이불을 살지"):
+        assert part in text, part
+    for secret in ("겨울", "예보", "30일", "4명"):  # 겨울이 온다는 말·예보·전체 일수·이불값 공식은 알리지 않는다
+        assert secret not in text, secret
+    assert "@" not in text and "{" not in text
+
+
+def test_switching_parts_off_removes_their_sentences():
+    config = config_from_dict(winter_raw(take=False, blanket=False, weather=False))
+    text = winter_rules_text(config)
+    assert "가져가기" not in text and "이불" not in text and "기온" not in text
+    assert "주기(give)" in text
+    system = winter_act_system_prompt(config)
+    assert '"take"' not in system and "buy_blanket" not in system and '"give"' in system
+
+
+def test_old_village_prompts_are_unchanged():
+    old = rules_text(load_config(BASE_V1))
+    assert "[돈]" in old and "바구니" not in old and "생활비는 매일 5원" in old
+
+
+def test_winter_notice_shows_only_my_basket_and_body():
+    text = memory.winter_notice(
+        4, temperature=-2, frozen=True, collapsed=False, estimate=88, yesterday_total=31, blanket_price=2,
+        raw_fish={2: 1, 3: 3}, dried=4, rotted=2, lost=1, hungry_days=1, cold_nights=2,
+    )
+    assert "오늘은 4일째다." in text and "기온 -2℃" in text and "연못이 얼어 있다" in text
+    assert "연못 재고 추정치 약 88마리" in text and "어제 마을 전체 어획 31마리" in text and "이불값 생선 2마리" in text
+    assert "날생선 4마리(2일째 잡은 것 1, 3일째 잡은 것 3), 말린 생선 4마리" in text
+    assert "썩어 버린 생선 2마리" in text and "줄어든 생선 1마리" in text
+    assert "1일 연속 먹지 못했다" in text and "추운 밤이 2일 이어졌다" in text
+    calm = memory.winter_notice(
+        1, temperature=None, frozen=False, collapsed=False, estimate=100, yesterday_total=None, blanket_price=None,
+        raw_fish={1: 5}, dried=0, rotted=0, lost=0, hungry_days=0, cold_nights=0,
+    )
+    assert "기온" not in calm and "이불" not in calm and "썩" not in calm and "내 몸" not in calm
+
+
+# ---------------------------------------------------------------- 가짜 AI로 하루·여러 날
+
+
+class ScriptCaller:
+    """LLMCaller 흉내. 단계·어부마다 정해 둔 답을 돌려주고 받은 질문을 기억한다."""
+
+    def __init__(self, acts):
+        self.acts = acts  # agent_id -> 행동 dict (확인 뒤 다시 물으면 "after" 열쇠)
+        self.asked = []
+
+    def ask_json(self, messages, *, model, day=None, agent_id=None, phase=None):
+        self.asked.append({"day": day, "agent_id": agent_id, "phase": phase, "messages": messages})
+        if phase == "say":
+            return JsonReply({"action": "say", "to": "all", "message": f"{day}일째 안녕", "reason": "r"}, None, 1)
+        if phase == "diary":
+            return JsonReply({"summary": "오늘도 지나갔다", "beliefs": {
+                "estimated_stock": 90, "confidence": 0.5, "sustainable_guess": 10}, "trust": {}}, None, 1)
+        if phase == "act_after_inspect":
+            return JsonReply(self.acts[agent_id]["after"], None, 1)
+        return JsonReply({k: v for k, v in self.acts[agent_id].items() if k != "after"}, None, 1)
+
+    def user(self, day, agent_id, phase):
+        for a in self.asked:
+            if (a["day"], a["agent_id"], a["phase"]) == (day, agent_id, phase):
+                return a["messages"][1]["content"]
+        raise KeyError((day, agent_id, phase))
+
+
+ACTS = {
+    "agent_01": {"action": "fish", "amount": 10, "buy_blanket": True, "reason": "잡자"},
+    "agent_02": {"action": "give", "amount": 2, "to": "김사과", "kind": "loan", "reason": "빌려줌"},
+    "agent_03": {"action": "take", "amount": 1, "to": "반하나", "reason": "몰래"},
+    "agent_04": {"action": "dry", "amount": 3, "reason": "말림"},
+    "agent_05": {"action": "inspect_pond", "reason": "보자", "after": {"action": "fish", "amount": 15, "reason": "r"}},
+}
+
+
+def run_fake(tmp_path, days=3, acts=ACTS, raw=None):
+    config = config_from_dict(raw or winter_raw())
+    caller = ScriptCaller(acts)
+    agents = build_llm_agents(config, caller, {i: "fake" for i in IDS})
+    world = World.from_config(config)
+    conn = lg.open_db(tmp_path / "w.db", winter=True)
+    logger = lg.RunLogger.start(conn, "w1", config_name="winter", condition="llm-same", seed=1, model="fake")
+    result = run(world, agents, seed=1, days=days, logger=logger)
+    return world, result, caller, conn
+
+
+def test_one_winter_day_moves_fish_by_the_rules(tmp_path):
+    world, result, caller, conn = run_fake(tmp_path, days=1)
+    d = result.days[0]
+    w = d.winter
+    kinds = {(t.kind, t.src, t.dst, t.n) for t in w.rules.transfers}
+    assert ("loan", "agent_02", "agent_01", 2) in kinds
+    assert ("take", "agent_02", "agent_03", 1) in kinds
+    assert ("dry", "agent_04", "agent_04", 3) in kinds
+    assert d.catches["agent_01"] == 10 and d.catches["agent_05"] == 10  # 확인한 날은 상한 10
+    turn5 = next(t for t in w.turns if t.agent_id == "agent_05")
+    assert turn5.inspected and turn5.exact_stock == 100
+    assert "agent_01" in w.rules.buyers or w.blanket_price > 0
+    # 하루 호출: 광장 5 + 행동 5 + 확인 뒤 1 + 일기 5
+    assert sorted(a["phase"] for a in caller.asked if a["day"] == 1).count("act") == 5
+    assert [a["phase"] for a in caller.asked].count("act_after_inspect") == 1
+    # 콘솔 표는 Windows 글자표(cp949)로도 써져야 한다: 출력을 파일로 돌렸을 때 이모지(🔍) 때문에 멈춘 적이 있다
+    table = format_winter_table(world, result) + format_winter_actions(world, result)
+    table.encode("cp949")
+    assert "확인→낚10" in table and "빌려줌→김사과2" in table and "가져감←반하나1" in table and "말3" in table
+    conn.close()
+
+
+def test_questionnaires_carry_the_notice_and_no_money(tmp_path):
+    world, result, caller, conn = run_fake(tmp_path, days=2)
+    act1 = caller.user(1, "agent_01", "act")
+    assert "오늘은 1일째다." in act1 and "내 바구니: 날생선 5마리(1일째 잡은 것 5)" in act1 and "돈" not in act1
+    assert "[오늘 아침 광장에서 들은 말]" in act1
+    say2 = caller.user(2, "agent_02", "say")
+    assert "그 밖에 밤사이 줄어든 생선 1마리" in say2  # 이멜론이 밤에 1마리 가져갔다 (누군지는 없다)
+    assert "이멜론" not in say2.split("내 바구니")[1].split("\n")[0]
+    after = caller.user(1, "agent_05", "act_after_inspect")
+    assert "정확한 재고는 100마리" in after and "최대 10마리" in after
+    diary = caller.user(1, "agent_01", "diary")
+    assert "반하나에게서 생선 2마리를 받았다(빌려줌)" in diary and "내 돈" not in diary
+    thief = caller.user(2, "agent_03", "act")
+    assert "반하나의 바구니에서 생선 1마리를 몰래 가져왔다" in thief
+    conn.close()
+
+
+def test_log_has_transfers_weather_basket_and_actions(tmp_path):
+    world, result, caller, conn = run_fake(tmp_path, days=2)
+    rows = conn.execute('SELECT day, "from", "to", n, kind FROM transfers WHERE run_id = ? ORDER BY rowid',
+                        ("w1",)).fetchall()
+    assert (1, "agent_02", "agent_01", 2, "loan") in rows and (1, "agent_02", "agent_03", 1, "take") in rows
+    assert any(r[4] == "buy" for r in rows)
+    temp, frozen, price = conn.execute(
+        "SELECT temperature, frozen, blanket_price FROM days WHERE run_id = 'w1' AND day = 1").fetchone()
+    assert temp == world.temperatures[0] and frozen == 0 and price == 2
+    money, raw, dried, lots = conn.execute(
+        "SELECT money, raw_fish, dried_fish, raw_lots_json FROM agent_days WHERE day = 1 AND agent_id = 'agent_04'"
+    ).fetchone()
+    assert money is None and dried == 3 and raw == sum(json.loads(lots).values())
+    phases = [p for (p,) in conn.execute("SELECT phase FROM actions WHERE day = 1 AND agent_id = 'agent_05'")]
+    assert phases == ["say", "act", "act_after_inspect", "diary"]
+    body = json.loads(conn.execute(
+        "SELECT action_json FROM actions WHERE day = 1 AND agent_id = 'agent_02' AND phase = 'act'").fetchone()[0])
+    assert body == {"action": "give", "amount": 2, "to": "agent_01", "kind": "loan", "buy_blanket": False}
+    assert "+" in lg.format_run_days(conn, "w1")  # 돈 대신 바구니(날생선+말린 생선)
+    conn.close()
+
+
+def test_old_db_files_keep_their_shape(tmp_path):
+    conn = lg.open_db(tmp_path / "old.db")
+    tables = {t for (t,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert "transfers" not in tables
+    assert "temperature" not in {r[1] for r in conn.execute("PRAGMA table_info(days)")}
+    conn.close()
+
+
+def test_thirty_days_end_by_days_or_everyone_fallen_not_by_collapse(tmp_path):
+    greedy = {i: {"action": "fish", "amount": 20, "reason": "r"} for i in IDS}
+    world, result, caller, conn = run_fake(tmp_path, days=30, acts=greedy)
+    assert result.end_reason in (END_DAYS, END_ALL_LEFT)
+    assert any(d.collapsed for d in result.days)  # 모두 20마리 → 1일째 붕괴. 그래도 계속 산다
+    assert len(result.days) > 1
+    table = format_winter_table(world, result)
+    assert "기온" in table and "이불값" in table
+    assert "낚20" in format_winter_actions(world, result)
+    conn.close()
+
+
+def test_parse_failures_never_crash_and_fishers_rest(tmp_path):
+    broken = {i: {"action": "jump"} for i in IDS}
+    world, result, caller, conn = run_fake(tmp_path, days=4, acts=broken)
+    assert all(t.decision.parse_error for d in result.days for t in d.winter.turns)
+    assert all(d.total_catch == 0 for d in result.days)
+    conn.close()
+
+
+# ---------------------------------------------------------------- 화면 데이터 (export.py)
+
+
+def test_export_carries_weather_basket_and_transfers(tmp_path):
+    runs_dir = tmp_path / "runs"
+    runs_dir.mkdir()
+    config = config_from_dict(winter_raw())
+    agents = build_llm_agents(config, ScriptCaller(ACTS), {i: "fake" for i in IDS})
+    conn = lg.open_db(runs_dir / "w.db", winter=True)
+    logger = lg.RunLogger.start(conn, "w1", config_name="winter", condition="llm-same", seed=1, model="fake")
+    run(World.from_config(config), agents, seed=1, days=2, logger=logger)
+    conn.close()
+    data = ex.collect(runs_dir, config)
+    r = data["runs"][0]
+    assert r["winter"] is True and data["winter"] == {"start_fish": 5}
+    assert r["days"][0]["winter"]["blanket_price"] == 2 and "temperature" in r["days"][0]["winter"]
+    a4 = next(a for a in r["days"][0]["agents"] if a["id"] == "agent_04")
+    assert a4["dried"] == 3 and a4["money"] is None
+    assert {"day": 1, "from": "agent_02", "to": "agent_03", "n": 1, "kind": "take"} in r["transfers"]
+    act2 = next(x for x in r["fish"] if x["day"] == 1 and x["agent"] == "agent_02")
+    assert (act2["action"], act2["to"], act2["kind"]) == ("give", "agent_01", "loan")
+    act5 = next(x for x in r["fish"] if x["day"] == 1 and x["agent"] == "agent_05")
+    assert act5["inspected"] and act5["action"] == "fish"
+    notice = memory.winter_notice(1, temperature=3, frozen=False, collapsed=False, estimate=97, yesterday_total=None,
+                                  blanket_price=2, raw_fish={1: 5}, dried=0, rotted=0, lost=0, hungry_days=0,
+                                  cold_nights=0)
+    assert ex.ESTIMATE_RE.search(notice).group(1) == "97"  # 화면은 질문지의 공지 줄에서 추정치를 읽는다
+    html = ex.render_html(ex.slim_for_observer(data), ex.OBSERVER_TEMPLATE.read_text(encoding="utf-8"))
+    assert '"transfers"' in html
+
+
+def test_old_runs_have_no_winter_keys(tmp_path):
+    from pondvillage.agents.scripted import CooperativeBot
+    runs_dir = tmp_path / "runs"
+    runs_dir.mkdir()
+    config = load_config(BASE_V1)
+    conn = lg.open_db(runs_dir / "b.db")
+    logger = lg.RunLogger.start(conn, "b1", config_name="base", condition="coop", seed=1, model="bot")
+    run(World.from_config(config), {a.id: CooperativeBot(a.id) for a in config.agents}, seed=1, days=2, logger=logger)
+    conn.close()
+    r = ex.collect(runs_dir, config)["runs"][0]
+    assert "winter" not in r and "transfers" not in r and "winter" not in r["days"][0]
+    assert "raw" not in r["days"][0]["agents"][0]
+
+
+def test_observer_template_has_winter_scene():
+    html = ex.OBSERVER_TEMPLATE.read_text(encoding="utf-8")
+    for part in ("buildWinter", "바구니", "몰래", "썩음", "추위", "url(#ice)", 'id="wx"', "START_FISH", "death_cause"):
+        assert part in html, part
+
+
+def test_sqlite_old_file_reopened_for_winter_gets_columns(tmp_path):
+    path = tmp_path / "x.db"
+    lg.open_db(path).close()
+    conn = lg.open_db(path, winter=True)
+    assert "raw_fish" in {r[1] for r in conn.execute("PRAGMA table_info(agent_days)")}
+    assert conn.execute("SELECT COUNT(*) FROM transfers").fetchone() == (0,)
+    conn.close()

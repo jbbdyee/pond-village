@@ -9,6 +9,7 @@ LLM을 쓰지 않는다. 같은 입력이면 언제나 같은 결과가 나온�
 from __future__ import annotations
 
 import random
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from pondvillage.actions import W_DRY, W_FISH, W_GIVE, W_TAKE, WinterAction
@@ -403,10 +404,16 @@ def next_blanket_price(price: PriceConfig, today: int, buyers: int) -> int:
     return max(price.min, min(price.max, today))
 
 
-def run_winter_day(world: World, actions: dict[str, WinterAction]) -> WinterDayResult:
+def run_winter_day(
+    world: World,
+    actions: dict[str, WinterAction],
+    on_evening: Callable[[], None] | None = None,
+) -> WinterDayResult:
     """오늘 저녁과 밤을 SPEC 9장 순서대로 처리한다. 주기·가져가기는 설정 파일의 어부 순서대로.
 
     actions: 살아 있는 어부 id -> 오늘 행동. 빠진 어부는 쉼으로 본다.
+    on_evening: 저녁(먹기·배고픔 판정)이 끝나고 밤이 오기 전에 부른다. 판정에는 끼어들지 않고,
+    러너가 "저녁 뒤 바구니"를 기억에 적으려고 들여다보는 자리다 (밤사이 썩음·가져가기는 아침에야 안다).
     날짜를 넘기는 것과 다음 날 아침 `start_winter_day`는 부르는 쪽의 일이다.
     """
     w = _winter(world)
@@ -434,6 +441,8 @@ def run_winter_day(world: World, actions: dict[str, WinterAction]) -> WinterDayR
     res.buyers = buy_blankets(world, [i for i, a in actions.items() if a.buy_blanket])
     res.transfers += [Transfer(day, i, None, price, "buy") for i in res.buyers if price > 0]
     res.unfed, res.starved = eat_and_starve(world)
+    if on_evening is not None:
+        on_evening()
 
     # ---- 밤
     for agent in world.alive_agents():

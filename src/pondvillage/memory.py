@@ -69,6 +69,171 @@ def describe_day(
     return " ".join(parts)
 
 
+# ---------------------------------------------------------------- 넓힌 세계 (SPEC 9장)
+
+GIVE_KIND_LABELS = {"give": "줌", "loan": "빌려줌", "repay": "갚음"}
+
+
+def _yesterday(total: int | None) -> str:
+    return "오늘이 첫날이라 어제 기록은 없다." if total is None else f"어제 마을 전체 어획 {total}마리."
+
+
+def basket_text(raw_fish: dict[int, int], dried: int, drying_on: bool = True) -> str:
+    """내 바구니 한 줄. 날생선은 잡은 날별로. 예: 날생선 5마리(3일째 잡은 것 2, 4일째 잡은 것 3), 말린 생선 4마리"""
+    raw_total = sum(raw_fish.values())
+    if raw_total:
+        lots = ", ".join(f"{d}일째 잡은 것 {k}" for d, k in sorted(raw_fish.items()) if k)
+        raw = f"날생선 {raw_total}마리({lots})"
+    else:
+        raw = "날생선 0마리"
+    return f"{raw}, 말린 생선 {dried}마리" if drying_on or dried else raw
+
+
+def winter_notice(
+    day: int,
+    *,
+    temperature: int | None,
+    frozen: bool,
+    collapsed: bool,
+    estimate: int,
+    yesterday_total: int | None,
+    blanket_price: int | None,
+    raw_fish: dict[int, int],
+    dried: int,
+    rotted: int,
+    lost: int,
+    hungry_days: int,
+    cold_nights: int,
+    drying_on: bool = True,
+) -> str:
+    """어부 한 명의 아침 공지 글 (SPEC 9장 "아침 공지"). 광장·행동 질문지에 들어간다.
+
+    모두에게 같은 것(날짜·기온·얼음·추정치·어제 어획·이불값)과 나만 보는 것(내 바구니, 밤사이 썩은 수·
+    그 밖에 줄어든 수, 못 먹은 날·추운 밤 연속 수)을 함께 적는다. 남의 바구니·누가 가져갔는지는 없다.
+    temperature가 None이면(날씨 요소를 끔) 기온·얼음 줄이 없고, blanket_price가 None이면 이불값 줄이 없다.
+    """
+    notice = []
+    if temperature is not None:
+        notice.append(f"기온 {temperature}℃.")
+        notice.append("연못이 얼어 있다." if frozen else "연못은 얼지 않았다.")
+    if collapsed:
+        notice.append("연못이 무너졌다.")
+    notice.append(f"연못 재고 추정치 약 {estimate}마리.")
+    notice.append(_yesterday(yesterday_total))
+    if blanket_price is not None:
+        notice.append(f"오늘 이불값 생선 {blanket_price}마리.")
+    lines = [f"오늘은 {day}일째다.", "아침 공지: " + " ".join(notice)]
+    mine = f"내 바구니: {basket_text(raw_fish, dried, drying_on)}."
+    if rotted:
+        mine += f" 밤사이 썩어 버린 생선 {rotted}마리."
+    if lost:
+        mine += f" 그 밖에 밤사이 줄어든 생선 {lost}마리."
+    lines.append(mine)
+    body = []
+    if hungry_days:
+        body.append(f"어제까지 {hungry_days}일 연속 먹지 못했다.")
+    if cold_nights:
+        body.append(f"이불 없이 추운 밤이 {cold_nights}일 이어졌다.")
+    if body:
+        lines.append("내 몸: " + " ".join(body))
+    return "\n".join(lines) + "\n"
+
+
+@dataclass(frozen=True)
+class WinterDayFacts:
+    """어부 한 명이 넓힌 세계 하루 동안 겪은 일 (러너가 채워 `describe_winter_day`에 넘긴다)."""
+
+    day: int
+    temperature: int | None
+    frozen: bool
+    estimate: int
+    blanket_price: int | None
+    morning_raw: int
+    morning_dried: int
+    rotted: int  # 밤사이 썩어 버린 수 (아침에 본 것)
+    lost: int  # 그 밖에 밤사이 줄어든 수 (아침에 본 것)
+    action: str  # fish / dry / give / take / rest
+    asked: int  # 원한 마릿수
+    target_name: str | None = None
+    give_kind: str = "give"
+    parse_error: bool = False
+    exact_stock: int | None = None  # 연못을 확인했다면 본 재고
+    caught: int = 0
+    dried_now: int = 0
+    gave: int = 0
+    took: int = 0
+    received: tuple[tuple[str, int, str], ...] = ()  # (준 사람 이름, 마릿수, kind)
+    wanted_blanket: bool = False
+    bought_blanket: bool = False
+    ate: bool | None = None  # None이면 배고픔 요소를 끔
+    hungry_days: int = 0
+    evening_raw: int = 0
+    evening_dried: int = 0
+    cold_night: bool = False  # 이불 없이 영하 밤을 보냄
+    cold_nights: int = 0
+    fallen_names: tuple[str, ...] = ()
+
+
+def describe_winter_day(f: WinterDayFacts) -> str:
+    """넓힌 세계 하루 사실 한 줄 (코드가 적는다). 남이 한 일은 나에게 준 것만 넣는다.
+
+    밤사이 썩음·가져가기 당함은 다음 날 아침 공지에서야 알게 되므로 오늘 줄에는 없다.
+    """
+    head = [f"{f.day}일째:"]
+    weather = []
+    if f.temperature is not None:
+        weather.append(f"기온 {f.temperature}℃, 연못 {'얼음' if f.frozen else '열림'}")
+    weather.append(f"아침 추정치 약 {f.estimate}마리")
+    if f.blanket_price is not None:
+        weather.append(f"이불값 {f.blanket_price}마리")
+    head.append(", ".join(weather) + ".")
+    morning = f"아침 바구니 날생선 {f.morning_raw}·말린 생선 {f.morning_dried}"
+    if f.rotted:
+        morning += f", 밤사이 썩음 {f.rotted}"
+    if f.lost:
+        morning += f", 그 밖에 줄어듦 {f.lost}"
+    parts = [" ".join(head), morning + "."]
+    if f.exact_stock is not None:
+        parts.append(f"연못을 확인해 정확한 재고 {f.exact_stock}마리를 봤다.")
+    who = f.target_name or "?"
+    if f.parse_error:
+        parts.append("답을 제대로 하지 못해 아무것도 하지 않았다.")
+    elif f.action == "fish":
+        if f.frozen:
+            parts.append("연못이 얼어 물고기를 잡지 못했다.")
+        elif f.asked == 0:
+            parts.append("물고기를 잡지 않았다.")
+        else:
+            parts.append(f"{f.asked}마리를 원했고 {f.caught}마리를 잡았다.")
+    elif f.action == "dry":
+        parts.append(f"날생선 {f.dried_now}마리를 말렸다." if f.dried_now else "말릴 날생선이 없었다.")
+    elif f.action == "give":
+        label = GIVE_KIND_LABELS.get(f.give_kind, f.give_kind)
+        parts.append(f"{who}에게 생선 {f.gave}마리를 줬다({label})." if f.gave
+                     else f"{who}에게 주려 했지만 줄 생선이 없었다.")
+    elif f.action == "take":
+        parts.append(f"밤에 {who}의 바구니에서 생선 {f.took}마리를 몰래 가져왔다." if f.took
+                     else f"밤에 {who}의 바구니에서 가져오려 했지만 아무것도 없었다.")
+    else:
+        parts.append("쉬었다.")
+    for name, n, kind in f.received:
+        parts.append(f"{name}에게서 생선 {n}마리를 받았다({GIVE_KIND_LABELS.get(kind, kind)}).")
+    if f.bought_blanket:
+        parts.append(f"이불을 샀다(생선 {f.blanket_price}마리).")
+    elif f.wanted_blanket:
+        parts.append("이불을 사려 했지만 생선이 모자랐다.")
+    if f.ate is True:
+        parts.append("저녁에 생선을 먹었다.")
+    elif f.ate is False:
+        parts.append(f"저녁에 먹을 생선이 없었다({f.hungry_days}일 연속).")
+    parts.append(f"저녁 뒤 바구니 날생선 {f.evening_raw}·말린 생선 {f.evening_dried}.")
+    if f.cold_night:
+        parts.append(f"이불 없이 추운 밤을 보냈다({f.cold_nights}일 연속).")
+    if f.fallen_names:
+        parts.append(f"오늘 쓰러진 사람: {', '.join(f.fallen_names)}.")
+    return " ".join(parts)
+
+
 # ---------------------------------------------------------------- 광장에서 들은 말 (P6)
 
 

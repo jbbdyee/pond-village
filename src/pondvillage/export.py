@@ -46,25 +46,39 @@ def list_runs(conn: sqlite3.Connection) -> list[dict]:
 
 
 def load_run(conn: sqlite3.Connection, run_id: str) -> dict:
-    """실행 하나의 날짜별 연못·어부 기록과 광장 대화."""
+    """실행 하나의 날짜별 연못·어부 기록과 광장 대화.
+
+    넓힌 세계 기록(SPEC 9장, days에 temperature 칸이 있고 값이 찬 실행)이면 날마다 날씨(`winter`),
+    어부마다 바구니·몸(`raw`·`dried`·`lots`·`hungry`·`cold`·`blanket`·`death_cause`), 생선이 오간 일(`transfers`)을 더한다.
+    """
+    winter_cols = _has_column(conn, "days", "temperature") and _has_column(conn, "agent_days", "raw_fish")
     agents_by_day: dict[int, list[dict]] = {}
-    for day, agent_id, money, alive, catch in conn.execute(
-        "SELECT day, agent_id, money, alive, catch FROM agent_days WHERE run_id = ? ORDER BY day, agent_id",
+    extra = ", raw_fish, dried_fish, raw_lots_json, hungry_days, cold_nights, blanket, death_cause" if winter_cols \
+        else ", NULL, NULL, NULL, NULL, NULL, NULL, NULL"
+    for day, agent_id, money, alive, catch, raw, dried, lots, hungry, cold, blanket, cause in conn.execute(
+        f"SELECT day, agent_id, money, alive, catch{extra} FROM agent_days WHERE run_id = ? ORDER BY day, agent_id",
         (run_id,),
     ):
-        agents_by_day.setdefault(day, []).append(
-            {"id": agent_id, "money": money, "alive": bool(alive), "catch": catch}
-        )
-    days = [
-        {
+        row = {"id": agent_id, "money": money, "alive": bool(alive), "catch": catch}
+        if raw is not None:
+            row.update(raw=raw, dried=dried, lots=json.loads(lots) if lots else {}, hungry=hungry, cold=cold,
+                       blanket=bool(blanket), death_cause=cause)
+        agents_by_day.setdefault(day, []).append(row)
+    wx = ", temperature, frozen, blanket_price, temperature IS NOT NULL OR blanket_price IS NOT NULL" \
+        if winter_cols else ", NULL, NULL, NULL, 0"
+    days = []
+    for day, s0, s1, total, collapsed, temp, frozen, price, is_winter in conn.execute(
+        f"SELECT day, stock_start, stock_end, total_catch, collapsed{wx} FROM days WHERE run_id = ? ORDER BY day",
+        (run_id,),
+    ):
+        rec = {
             "day": day, "stock_start": s0, "stock_end": s1, "total_catch": total,
             "collapsed": bool(collapsed), "agents": agents_by_day.get(day, []),
         }
-        for day, s0, s1, total, collapsed in conn.execute(
-            "SELECT day, stock_start, stock_end, total_catch, collapsed FROM days WHERE run_id = ? ORDER BY day",
-            (run_id,),
-        )
-    ]
+        if is_winter:
+            rec["winter"] = {"temperature": temp, "frozen": bool(frozen), "blanket_price": price}
+        days.append(rec)
+    is_winter_run = any("winter" in d for d in days)
     messages = [
         {"id": mid, "day": day, "from": frm, "to": to, "text": text, "is_rumor": bool(rumor)}
         for mid, day, frm, to, text, rumor in conn.execute(
@@ -72,11 +86,31 @@ def load_run(conn: sqlite3.Connection, run_id: str) -> dict:
             (run_id,),
         )
     ]
-    return {
+    out = {
         "days": days, "messages": messages, "models": load_models(conn, run_id),
         "fish": load_fish(conn, run_id), "diaries": load_diaries(conn, run_id),
         "claims": load_claims(conn, run_id), "estimates": load_estimates(conn, run_id),
     }
+    if is_winter_run:
+        out["winter"] = True
+        out["transfers"] = load_transfers(conn, run_id)
+    return out
+
+
+def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    return any(row[1] == column for row in conn.execute(f"PRAGMA table_info({table})"))
+
+
+def load_transfers(conn: sqlite3.Connection, run_id: str) -> list[dict]:
+    """넓힌 세계에서 생선이 오간 일 (SPEC 9장 transfers): 줌·빌려줌·갚음·가져감·썩음·말림·이불값."""
+    if not _table_exists(conn, "transfers"):
+        return []
+    return [
+        {"day": day, "from": frm, "to": to, "n": n, "kind": kind}
+        for day, frm, to, n, kind in conn.execute(
+            'SELECT day, "from", "to", n, kind FROM transfers WHERE run_id = ? ORDER BY day, rowid', (run_id,)
+        )
+    ]
 
 
 def load_claims(conn: sqlite3.Connection, run_id: str) -> list[dict]:
@@ -100,7 +134,8 @@ def load_estimates(conn: sqlite3.Connection, run_id: str) -> dict[int, int]:
         return {}
     out: dict[int, int] = {}
     for day, prompt in conn.execute(
-        "SELECT day, prompt FROM llm_calls WHERE run_id = ? AND phase IN ('plaza', 'fish') AND day IS NOT NULL"
+        "SELECT day, prompt FROM llm_calls WHERE run_id = ? AND phase IN ('plaza', 'fish', 'say', 'act')"
+        " AND day IS NOT NULL"
         " ORDER BY day, rowid",
         (run_id,),
     ):
@@ -141,7 +176,8 @@ def load_fish(conn: sqlite3.Connection, run_id: str) -> list[dict]:
     out: dict[tuple[int, str], dict] = {}
     for day, phase, agent_id, action_json, reason, parse_error in conn.execute(
         "SELECT day, phase, agent_id, action_json, reason, parse_error FROM actions"
-        " WHERE run_id = ? AND phase IN ('fish', 'fish_after_inspect') ORDER BY day, agent_id, rowid",
+        " WHERE run_id = ? AND phase IN ('fish', 'fish_after_inspect', 'act', 'act_after_inspect')"
+        " ORDER BY day, agent_id, rowid",
         (run_id,),
     ):
         try:
@@ -149,11 +185,14 @@ def load_fish(conn: sqlite3.Connection, run_id: str) -> list[dict]:
         except json.JSONDecodeError:
             act = {}
         row = out.setdefault((day, agent_id), {"day": day, "agent": agent_id, "inspected": False})
-        if phase == "fish" and act.get("action") == "inspect_pond":
+        if phase in ("fish", "act") and act.get("action") == "inspect_pond":
             row["inspected"] = True
             continue
         row.update(action=act.get("action", "none"), amount=act.get("amount", 0),
                    reason=reason or "", parse_error=bool(parse_error))
+        if phase.startswith("act"):  # 넓힌 세계 행동 (SPEC 9장): 상대·표시·이불·쉼으로 바뀐 이유
+            row.update(to=act.get("to"), kind=act.get("kind"), buy_blanket=bool(act.get("buy_blanket")),
+                       note=act.get("note"))
     for row in out.values():  # 확인만 남고 다음 답이 없는 경우(옛 기록)
         row.setdefault("action", "none")
         row.setdefault("amount", 0)
@@ -232,6 +271,8 @@ def collect(runs_dir: str | Path, config: Config, only: str | None = None) -> di
             "daily_cost": config.economy.daily_cost,
         },
         "pond": {"capacity": config.pond.capacity, "collapse_below": config.pond.collapse_below},
+        # 넓힌 세계 1일째 아침 바구니 (설정에 winter 칸이 없으면 화면이 기본값 5를 쓴다)
+        "winter": {"start_fish": config.winter.start_fish} if config.winter is not None else None,
         "runs": runs,
         "made_at": datetime.now().isoformat(timespec="minutes"),
     }

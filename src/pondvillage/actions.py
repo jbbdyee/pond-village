@@ -24,8 +24,8 @@ PARSE_ERROR_KEY = "_parse_error"
 
 
 # ---------------------------------------------------------------- 넓힌 세계 행동 (SPEC 9장)
-# 하루에 하나만: 낚시 · 말리기 · 주기 · 가져가기 · 쉼, 그리고 이불을 살지 따로 답한다.
-# (연못 확인 `inspect_pond`는 넓힌 세계 구현 TODO에서 LLM 질문지와 함께 붙인다.)
+# 하루에 하나만: 낚시 · 연못 확인 · 말리기 · 주기 · 가져가기 · 쉼, 그리고 이불을 살지 따로 답한다.
+# 연못 확인은 규칙 엔진의 행동이 아니다: 러너가 정확한 재고를 보여 주고 한 번 더 묻는다(1~8장과 같음).
 W_FISH = "fish"
 W_DRY = "dry"
 W_GIVE = "give"
@@ -192,3 +192,139 @@ def validate_say_action(
         else:
             to = target
     return SayDecision(to, message, reason, clamped=clamped)
+
+
+# ---------------------------------------------------------------- 넓힌 세계 답 검사 (SPEC 9장)
+
+W_INSPECT = INSPECT
+_GIVE_KIND_WORDS = {"give": "give", "줌": "give", "loan": "loan", "빌려줌": "loan", "repay": "repay", "갚음": "repay"}
+
+
+@dataclass(frozen=True)
+class WinterDecision:
+    """검사를 마친 넓힌 세계 하루 행동. `action`을 그대로 규칙 엔진(`rules.run_winter_day`)에 넘긴다.
+
+    inspect: 연못 확인을 골랐다. 러너가 정확한 재고를 보여 주고 한 번 더 묻는다 (이때 action은 쉼 자리표).
+    note: 쉼으로 바꿨거나 그냥 둔 이유 (언 연못, 모르는 상대, 꺼 둔 행동 등). 기록·기억용.
+    """
+
+    action: WinterAction
+    reason: str
+    inspect: bool = False
+    clamped: bool = False
+    parse_error: str | None = None
+    note: str | None = None
+
+    def as_json(self) -> dict:
+        """actions 표에 남길 모양 (검사 뒤 값). 해석 실패면 빈 dict."""
+        if self.parse_error is not None:
+            return {}
+        a = self.action
+        body: dict = {"action": W_INSPECT if self.inspect else a.kind, "amount": a.n}
+        if a.kind in (W_GIVE, W_TAKE):
+            body["to"] = a.target
+        if a.kind == W_GIVE:
+            body["kind"] = a.give_kind
+        body["buy_blanket"] = a.buy_blanket
+        if self.note:
+            body["note"] = self.note
+        return body
+
+
+def winter_kinds(parts: object) -> tuple[str, ...]:
+    """이 마을에서 고를 수 있는 행동 (끈 요소의 행동은 빠진다). 순서는 질문지에 나열하는 순서."""
+    kinds = [W_FISH, W_INSPECT]
+    if getattr(parts, "drying", True):
+        kinds.append(W_DRY)
+    if getattr(parts, "give", True):
+        kinds.append(W_GIVE)
+    if getattr(parts, "take", True):
+        kinds.append(W_TAKE)
+    kinds.append(W_REST)
+    return tuple(kinds)
+
+
+def validate_winter_action(
+    raw: object,
+    actor_id: str,
+    name_to_id: dict[str, str],
+    alive_ids: set[str],
+    *,
+    kinds: tuple[str, ...],
+    cap: int,
+    dry_max: int,
+    blanket_on: bool,
+    frozen: bool,
+    allow_inspect: bool = True,
+) -> WinterDecision:
+    """넓힌 세계 행동 답을 검사한다. 절대 멈추지 않는다.
+
+    - 모양이 틀리면(모르는 행동, 마릿수가 정수가 아님) 쉼 + parse_error. 이불도 사지 않는다("아무것도 안 함").
+    - 마릿수: 음수는 0, 낚시는 cap(20, 확인한 날 10), 말리기는 dry_max에서 자르고 clamped.
+      주기·가져가기는 자르지 않는다 (규칙 엔진이 "있는 만큼만" 옮긴다).
+    - 상대(to): 이웃 이름 또는 id. 없는 사람·자기 자신·쓰러진 사람이면 쉼 + clamped.
+    - 언 연못: 확인은 쉼 + clamped, 낚시는 그대로 둔다(규칙 엔진이 0마리로 판정, note "언 연못").
+    - 확인을 또 고르면(allow_inspect=False) 1~8장처럼 "아무것도 안 함"(쉼)으로 본다. 이불 답은 살린다.
+    - 꺼 둔 행동(예: 가져가기를 끈 마을의 take)은 쉼 + clamped.
+    - buy_blanket은 true/false만 받는다(다른 값은 false + clamped). 이불을 끈 마을은 늘 false.
+    """
+    def fail(why: str, reason: str = "") -> WinterDecision:
+        return WinterDecision(WinterAction(W_REST), reason, parse_error=why)
+
+    if not isinstance(raw, dict):
+        return fail(f"dict가 아님: {type(raw).__name__}")
+    if raw.get(PARSE_ERROR_KEY):
+        return fail(str(raw[PARSE_ERROR_KEY]))
+
+    reason = raw.get("reason", "")
+    reason = reason if isinstance(reason, str) else str(reason)
+    action = raw.get("action")
+    action = action.strip().lower() if isinstance(action, str) else action
+    if action not in WINTER_KINDS and action != W_INSPECT:
+        return fail(f"모르는 행동: {raw.get('action')!r}", reason)
+
+    buy_raw = raw.get("buy_blanket", False)
+    clamped = not isinstance(buy_raw, bool)
+    buy = blanket_on and buy_raw is True
+
+    def rest_with(note: str, was_clamped: bool = True) -> WinterDecision:
+        return WinterDecision(WinterAction(W_REST, buy_blanket=buy), reason, clamped=clamped or was_clamped, note=note)
+
+    if action not in kinds:
+        return rest_with(f"이 마을에 없는 행동: {action}")
+    if action == W_INSPECT:
+        if frozen:
+            return rest_with("언 연못은 확인할 수 없음")
+        if not allow_inspect:
+            return rest_with("확인을 두 번 고름", was_clamped=False)
+        return WinterDecision(WinterAction(W_REST, buy_blanket=buy), reason, inspect=True, clamped=clamped)
+    if action == W_REST:
+        return WinterDecision(WinterAction(W_REST, buy_blanket=buy), reason, clamped=clamped)
+
+    amount = _as_int(raw.get("amount"))
+    if amount is None:
+        return fail(f"마릿수가 정수가 아님: {raw.get('amount')!r}", reason)
+    n = max(amount, 0)
+    if action == W_FISH:
+        n = min(n, cap)
+    elif action == W_DRY:
+        n = min(n, dry_max)
+    clamped = clamped or n != amount
+
+    target = None
+    give_kind = "give"
+    if action in (W_GIVE, W_TAKE):
+        key = str(raw.get("to") or "").strip()
+        target = name_to_id.get(key, key if key in alive_ids else None)
+        if target is None or target == actor_id or target not in alive_ids:
+            return rest_with(f"모르는 상대: {raw.get('to')!r}")
+    if action == W_GIVE:
+        kind_raw = str(raw.get("kind") or "give").strip().lower()
+        give_kind = _GIVE_KIND_WORDS.get(kind_raw, "give")
+        clamped = clamped or kind_raw not in _GIVE_KIND_WORDS
+
+    note = "언 연못" if action == W_FISH and frozen else None
+    return WinterDecision(
+        WinterAction(action, n, target=target, give_kind=give_kind, buy_blanket=buy),
+        reason, clamped=clamped, note=note,
+    )

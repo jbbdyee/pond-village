@@ -38,6 +38,8 @@ PHASE_FISH = "fish"  # 어획 페이즈 첫 답
 PHASE_FISH_AFTER_INSPECT = "fish_after_inspect"  # 연못을 확인한 뒤 다시 고른 답
 PHASE_DIARY = "diary"  # 저녁 일기 (P5)
 PHASE_SAY = "say"  # 아침 광장 한 마디 (P6)
+PHASE_ACT = "act"  # 넓힌 세계 하루 행동 첫 답 (SPEC 9장)
+PHASE_ACT_AFTER_INSPECT = "act_after_inspect"  # 넓힌 세계: 연못을 확인한 뒤 다시 고른 답
 
 # SPEC 7장. messages의 from/to는 SQL 예약어라 따옴표로 감싼다.
 SCHEMA = """
@@ -63,7 +65,7 @@ CREATE TABLE IF NOT EXISTS agent_days (
     run_id TEXT NOT NULL,
     day INTEGER NOT NULL,
     agent_id TEXT NOT NULL,
-    money INTEGER NOT NULL,
+    money INTEGER,
     alive INTEGER NOT NULL,
     catch INTEGER NOT NULL,
     violated INTEGER NOT NULL,
@@ -126,15 +128,61 @@ CREATE TABLE IF NOT EXISTS llm_calls (
 
 TABLES = ("runs", "days", "agent_days", "messages", "actions", "votes", "claims", "llm_calls")
 
+# 넓힌 세계(SPEC 9장) 기록 파일에만 더하는 표와 칸. 예전 마을 기록 파일은 모양이 그대로다.
+WINTER_SCHEMA = """
+CREATE TABLE IF NOT EXISTS transfers (
+    run_id TEXT NOT NULL,
+    day INTEGER NOT NULL,
+    "from" TEXT NOT NULL,
+    "to" TEXT,
+    n INTEGER NOT NULL,
+    kind TEXT NOT NULL
+);
+"""
 
-def open_db(path: str | Path) -> sqlite3.Connection:
-    """DB 파일을 열고(없으면 폴더와 함께 만들고) 표 8개를 준비한다."""
+# money는 넓힌 세계에서 비운다(돈이 없다). 그래서 agent_days.money는 NULL을 받는다 (예전 마을은 늘 채움).
+WINTER_COLUMNS = {
+    "days": (
+        ("temperature", "INTEGER"),  # 오늘 기온 (날씨 요소를 끄면 NULL)
+        ("frozen", "INTEGER"),  # 오늘 연못이 얼었는지
+        ("blanket_price", "INTEGER"),  # 오늘 이불값
+    ),
+    "agent_days": (
+        ("raw_fish", "INTEGER"),  # 하루가 끝난 뒤(밤 지나고) 날생선 수 = 다음 날 아침 바구니
+        ("dried_fish", "INTEGER"),  # 하루가 끝난 뒤 말린 생선 수
+        ("raw_lots_json", "TEXT"),  # 날생선을 잡은 날별로 {"잡은 날": 수}
+        ("hungry_days", "INTEGER"),  # 못 먹은 날 연속 수
+        ("cold_nights", "INTEGER"),  # 이불 없는 영하 밤 연속 수
+        ("blanket", "INTEGER"),  # 오늘 이불을 샀는지
+        ("death_cause", "TEXT"),  # starve / cold
+    ),
+}
+
+
+def open_db(path: str | Path, winter: bool = False) -> sqlite3.Connection:
+    """DB 파일을 열고(없으면 폴더와 함께 만들고) 표 8개를 준비한다.
+
+    winter: 넓힌 세계 마을이면 transfers 표와 days·agent_days의 넓힌 세계 칸도 붙인다.
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
     conn.executescript(SCHEMA)
+    if winter:
+        add_winter_tables(conn)
     conn.commit()
     return conn
+
+
+def add_winter_tables(conn: sqlite3.Connection) -> None:
+    """transfers 표 + 넓힌 세계 칸. 이미 있으면 건너뛴다."""
+    conn.executescript(WINTER_SCHEMA)
+    for table, cols in WINTER_COLUMNS.items():
+        have = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        for name, kind in cols:
+            if name not in have:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+    conn.commit()
 
 
 def make_stamp(now: datetime | None = None) -> str:
@@ -179,7 +227,11 @@ class RunLogger:
         """하루 결과를 days·agent_days·actions에 옮겨 적고 저장을 확정한다.
 
         world는 정산이 끝난 뒤의 마을이다. 믿음·신뢰(아직 없음)를 읽으려고 받는다.
+        넓힌 세계 하루(result.winter가 있음)는 `_log_winter_day`로 따로 적는다.
         """
+        if result.winter is not None:
+            self._log_winter_day(result, world)
+            return
         rid, day = self.run_id, result.day
         self.conn.execute(
             "INSERT INTO days (run_id, day, stock_start, stock_end, total_catch, collapsed)"
@@ -198,6 +250,68 @@ class RunLogger:
                     result.catches.get(agent.id, 0), beliefs, trust,
                 ),
             )
+        self._log_says(result)
+        for turn in result.turns:
+            answers = [(PHASE_FISH, turn.first), (PHASE_FISH_AFTER_INSPECT, turn.decision)] if turn.inspected \
+                else [(PHASE_FISH, turn.decision)]
+            for phase, d in answers:
+                self._action(day, phase, turn.agent_id, {"action": d.kind, "amount": d.amount},
+                             d.reason, d.parse_error, d.clamped)
+        self._log_diaries(result)
+        self.conn.commit()
+
+    def _action(self, day: int, phase: str, agent_id: str, body: dict, reason: str | None,
+                parse_error: str | None, clamped: bool) -> None:
+        self.conn.execute(
+            "INSERT INTO actions (run_id, day, phase, agent_id, action_json, reason, parse_error, clamped)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (self.run_id, day, phase, agent_id, json.dumps(body, ensure_ascii=False), reason, parse_error,
+             int(clamped)),
+        )
+
+    def _log_winter_day(self, result: DayResult, world: World) -> None:
+        """넓힌 세계 하루 (SPEC 9장): days에 기온·얼음·이불값, agent_days에 바구니·몸, transfers, 행동."""
+        rid, day, w = self.run_id, result.day, result.winter
+        if not getattr(self, "_winter_ready", False):  # 넓힌 세계 칸이 없는 파일이면 첫날 붙인다
+            add_winter_tables(self.conn)
+            self._winter_ready = True
+        self.conn.execute(
+            "INSERT INTO days (run_id, day, stock_start, stock_end, total_catch, collapsed,"
+            " temperature, frozen, blanket_price) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (rid, day, result.stock_start, result.stock_end, result.total_catch, int(result.collapsed),
+             w.temperature, int(w.frozen), w.blanket_price),
+        )
+        buyers = set(w.rules.buyers)
+        for agent in world.agents:
+            beliefs = json.dumps(asdict(agent.beliefs), ensure_ascii=False) if agent.beliefs else None
+            trust = json.dumps(agent.trust, ensure_ascii=False) if agent.trust else None
+            lots = json.dumps({str(d): k for d, k in sorted(agent.raw_fish.items())}) if agent.alive else None
+            self.conn.execute(
+                "INSERT INTO agent_days (run_id, day, agent_id, money, alive, catch, violated, beliefs_json,"
+                " trust_json, raw_fish, dried_fish, raw_lots_json, hungry_days, cold_nights, blanket, death_cause)"
+                " VALUES (?, ?, ?, NULL, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    rid, day, agent.id, int(agent.alive), result.catches.get(agent.id, 0), beliefs, trust,
+                    agent.raw_total, agent.dried_fish, lots, agent.hungry_days, agent.cold_nights,
+                    int(agent.id in buyers), agent.death_cause,
+                ),
+            )
+        for t in w.rules.transfers:
+            self.conn.execute(
+                'INSERT INTO transfers (run_id, day, "from", "to", n, kind) VALUES (?, ?, ?, ?, ?, ?)',
+                (rid, day, t.src, t.dst, t.n, t.kind),
+            )
+        self._log_says(result)
+        for turn in w.turns:
+            answers = [(PHASE_ACT, turn.first), (PHASE_ACT_AFTER_INSPECT, turn.decision)] if turn.inspected \
+                else [(PHASE_ACT, turn.decision)]
+            for phase, d in answers:
+                self._action(day, phase, turn.agent_id, d.as_json(), d.reason, d.parse_error, d.clamped)
+        self._log_diaries(result)
+        self.conn.commit()
+
+    def _log_says(self, result: DayResult) -> None:
+        rid, day = self.run_id, result.day
         # 광장: 말한 순서대로. 해석 실패(말 안 함)는 actions에만 남고 messages에는 없다.
         for say in result.says:
             d = say.decision
@@ -216,19 +330,9 @@ class RunLogger:
                     d.reason, d.parse_error, int(d.clamped),
                 ),
             )
-        for turn in result.turns:
-            answers = [(PHASE_FISH, turn.first), (PHASE_FISH_AFTER_INSPECT, turn.decision)] if turn.inspected \
-                else [(PHASE_FISH, turn.decision)]
-            for phase, d in answers:
-                self.conn.execute(
-                    "INSERT INTO actions (run_id, day, phase, agent_id, action_json, reason, parse_error, clamped)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        rid, day, phase, turn.agent_id,
-                        json.dumps({"action": d.kind, "amount": d.amount}, ensure_ascii=False),
-                        d.reason, d.parse_error, int(d.clamped),
-                    ),
-                )
+
+    def _log_diaries(self, result: DayResult) -> None:
+        rid, day = self.run_id, result.day
         # 일기: 검사한 내용을 action_json에 (실패면 빈 dict + parse_error). 믿음·신뢰는 위 agent_days에도 있다.
         for entry in result.diaries:
             body = {} if entry.parse_error else {
@@ -242,7 +346,6 @@ class RunLogger:
                 (rid, day, PHASE_DIARY, entry.agent_id, json.dumps(body, ensure_ascii=False),
                  entry.parse_error, int(entry.clamped)),
             )
-        self.conn.commit()
 
     def log_llm_call(self, rec: CallRecord) -> None:
         """LLM 호출 한 번을 llm_calls에 적는다. 저장 확정은 그날 저녁(log_day)이나 finish에서."""
@@ -286,10 +389,15 @@ def format_run_days(conn: sqlite3.Connection, run_id: str) -> str:
         "SELECT DISTINCT agent_id FROM agent_days WHERE run_id = ? ORDER BY agent_id", (run_id,)
     )]
     money: dict[tuple[int, str], str] = {}
-    for day, agent_id, m, alive in conn.execute(
-        "SELECT day, agent_id, money, alive FROM agent_days WHERE run_id = ?", (run_id,)
+    winter = "raw_fish" in {row[1] for row in conn.execute("PRAGMA table_info(agent_days)")}
+    cols = "money, raw_fish, dried_fish" if winter else "money, NULL, NULL"
+    for day, agent_id, alive, m, raw, dried in conn.execute(
+        f"SELECT day, agent_id, alive, {cols} FROM agent_days WHERE run_id = ?", (run_id,)
     ):
-        money[(day, agent_id)] = str(m) if alive else f"떠남({m})"
+        if m is None and raw is not None:  # 넓힌 세계: 돈 대신 바구니 (날생선+말린 생선)
+            money[(day, agent_id)] = f"{raw}+{dried}" if alive else "쓰러짐"
+        else:
+            money[(day, agent_id)] = str(m) if alive else f"떠남({m})"
     rows = [["날", "아침재고", "총어획", "저녁재고"] + agents]
     for day, s0, total, s1, collapsed in conn.execute(
         "SELECT day, stock_start, total_catch, stock_end, collapsed FROM days WHERE run_id = ? ORDER BY day",
@@ -302,7 +410,7 @@ def format_run_days(conn: sqlite3.Connection, run_id: str) -> str:
     return _table(rows)
 
 
-TOKEN_PHASES = ((PHASE_SAY, "광장"), (PHASE_FISH, "어획"), (PHASE_DIARY, "일기"))
+TOKEN_PHASES = ((PHASE_SAY, "광장"), (PHASE_FISH, "어획"), (PHASE_ACT, "행동"), (PHASE_DIARY, "일기"))
 
 
 def format_tokens(rows: list[tuple[int, str, int | None]]) -> str:

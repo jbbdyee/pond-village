@@ -9,6 +9,8 @@
 - 기억: 정산 뒤 각 어부가 겪은 사실을 기억에 적는다 (`memory.py`, 코드가 적음)
 - 일기: 남은 어부가 저녁 일기를 쓰고(LLM만, 봇은 안 씀), 검사 뒤 요약·믿음·신뢰에 반영한다
 - 회의: (3단계에서 붙임)
+- 넓힌 세계(SPEC 9장): 설정에 winter 칸이 있으면 하루를 `winter_day.run_day`로 돌린다(공지 → 광장 → 행동 → 저녁·밤 → 기억·일기).
+  연못이 무너져도 산 사람이 있으면 계속한다. 예: uv run python -m pondvillage.runner --config configs/winter.yaml --llm --days 16
 
 실행 예:
     uv run python -m pondvillage.runner --config configs/base.yaml --days 5 --bot greedy
@@ -105,6 +107,7 @@ class DayResult:
     alive: dict[str, bool] = field(default_factory=dict)
     diaries: list[memory.DiaryEntry] = field(default_factory=list)  # 오늘 쓴 일기 (봇 마을은 빈 목록)
     says: list[SayTurn] = field(default_factory=list)  # 오늘 광장 (말한 순서. 대화를 끄거나 봇이면 빈 목록)
+    winter: object | None = None  # 넓힌 세계 하루면 winter_day.WinterDay (SPEC 9장). 예전 마을은 None
 
     @property
     def total_catch(self) -> int:
@@ -149,8 +152,11 @@ def _plaza_phase(
     estimate: int,
     yesterday: int | None,
     rng: random.Random,
+    notices: dict[str, str] | None = None,
 ) -> list[SayTurn]:
     """광장: 시드로 섞은 순서대로 한 마디씩. 각자 내 차례 전까지 나온 말 중 들을 수 있는 것만 본다.
+
+    notices: 넓힌 세계(SPEC 9장)에서 어부별 아침 공지 글. 주면 SayContext.notice에 넣는다.
 
     혼자 말하기 마을(talk.mode = solo, P8): 한 마디씩 쓰지만 받는 사람은 늘 자기 자신(TO_SELF)이라
     아무도 남의 말을 듣지 않는다. 순서도 똑같이 섞는다 (rng 쓰임새를 광장 마을과 맞추려고).
@@ -174,6 +180,7 @@ def _plaza_phase(
             memory=memory.memory_text(agent, world.day - 1, trust_names=_trust_names(world, agent.id)),
             heard=memory.heard_text(spoken, agent.id, names),
             neighbors=tuple(a.name for a in alive if a.id != agent.id),
+            notice=notices.get(agent.id) if notices else None,
         )
         raw = agents[agent.id].say(ctx)
         if raw is None:  # 봇
@@ -396,14 +403,21 @@ def _run_days(
     talk_rng = make_rng(seed, "talk_order")
     results: list[DayResult] = []
     yesterday: int | None = None
+    winter = world.config.winter is not None
+    if winter:  # 넓힌 세계 (SPEC 9장): 날씨는 시드 전용 주사위로, 1일째 바구니·얼음 차리기
+        from pondvillage import winter_day  # winter_day가 runner를 쓰므로 여기서 부른다
+        rules.setup_winter(world, rules.weather_rng(seed))
     while True:
-        result = run_day(world, agents, estimate_rng, yesterday, talk_rng)
+        if winter:
+            result = winter_day.run_day(world, agents, estimate_rng, yesterday, talk_rng)
+        else:
+            result = run_day(world, agents, estimate_rng, yesterday, talk_rng)
         results.append(result)
         if logger is not None:
             logger.log_day(result, world)
         if on_day is not None:
             on_day(result)
-        if result.collapsed:
+        if result.collapsed and not winter:  # 넓힌 세계는 연못이 무너져도 산 사람이 있으면 계속
             return RunResult(results, END_COLLAPSED)
         if not world.alive_agents():
             return RunResult(results, END_ALL_LEFT)
@@ -411,6 +425,8 @@ def _run_days(
             return RunResult(results, END_DAYS)
         yesterday = result.total_catch
         world.day += 1
+        if winter:
+            rules.start_winter_day(world)
 
 
 # ---------------------------------------------------------------- 봇 마을 실행 (콘솔)
@@ -678,7 +694,7 @@ def run_llm_village(
     for agent in world.agents:
         agent.model = models[agent.id]
     db_path = runs_dir / f"{run_id}.db" if log else None
-    conn = open_db(db_path) if db_path is not None else None
+    conn = open_db(db_path, winter=config.winter is not None) if db_path is not None else None
 
     calls: list[llm.CallRecord] = []
     logger = None
@@ -745,10 +761,15 @@ def _main_llm(args: argparse.Namespace, config: Config, config_name: str, stamp:
         return 1
     result = vr.result
 
-    print(format_table(world, result))
-    print("\n어부 답 (요청 마릿수)")
-    print(format_requests(world, result))
-    print(format_model_summary(world, result))
+    if config.winter is not None:
+        print(format_winter_table(world, result))
+        print("\n어부 행동")
+        print(format_winter_actions(world, result))
+    else:
+        print(format_table(world, result))
+        print("\n어부 답 (요청 마릿수)")
+        print(format_requests(world, result))
+        print(format_model_summary(world, result))
     if config.talk.enabled:
         print("\n1일째 광장 (말한 순서, *: 잘렸거나 받는 사람을 몰라 모두에게로 바꿈)")
         print(format_plaza(world, result.days[0]))
@@ -767,8 +788,84 @@ def _main_llm(args: argparse.Namespace, config: Config, config_name: str, stamp:
 
 
 def print_progress(d: DayResult) -> None:
+    w = d.winter
+    if w is not None:  # 넓힌 세계 (SPEC 9장)
+        temp = "-" if w.temperature is None else f"{w.temperature}℃"
+        print(
+            f"  {d.day}일째 끝: 기온 {temp}{' 얼음' if w.frozen else ''} · 이불값 {w.blanket_price}"
+            f" · 총어획 {d.total_catch} · 저녁 재고 {d.stock_end}{' (붕괴)' if d.collapsed else ''}"
+            f" · 쓰러짐 {len(d.left)}명",
+            flush=True,
+        )
+        return
     print(f"  {d.day}일째 끝: 총어획 {d.total_catch}, 저녁 재고 {d.stock_end}{' (붕괴)' if d.collapsed else ''}",
           flush=True)
+
+
+def _cells(rows: list[list[str]]) -> list[str]:
+    widths = [max(len(r[i]) for r in rows) + 2 for i in range(len(rows[0]))]
+    return ["".join(cell.rjust(w) for cell, w in zip(r, widths)) for r in rows]
+
+
+def format_winter_table(world: World, result: RunResult) -> str:
+    """넓힌 세계 날짜별 표: 기온·얼음·이불값·재고·총어획, 어부별 저녁 뒤 바구니(날생선+말린 생선)."""
+    rows = [["날", "기온", "얼음", "이불값", "아침재고", "총어획", "저녁재고"] + [a.name for a in world.agents]]
+    for d in result.days:
+        w = d.winter
+        cells = []
+        for a in world.agents:
+            if a.id in d.left:
+                cells.append("쓰러짐")
+            elif a.id in w.evening:
+                raw, dried = w.evening[a.id]
+                cells.append(f"{raw}+{dried}")
+            else:
+                cells.append("-")
+        rows.append([
+            str(d.day), "-" if w.temperature is None else str(w.temperature), "얼음" if w.frozen else "",
+            str(w.blanket_price), str(d.stock_start), str(d.total_catch),
+            f"{d.stock_end} 붕괴" if d.collapsed else str(d.stock_end),
+        ] + cells)
+    lines = _cells(rows)
+    lines += ["(어부 칸: 저녁 먹은 뒤 바구니 날생선+말린 생선)", "",
+              f"끝난 이유: {END_LABELS[result.end_reason]} ({len(result.days)}일 진행)"]
+    return "\n".join(lines)
+
+
+def winter_action_cell(turn: object, names: dict[str, str]) -> str:
+    """하루 행동 짧은 글. 예: 낚20 / 확인→낚10 / 말5 / 빌려줌→반하나3 / 가져감←이멜론2 / 쉼, 이불을 원했으면 +이불.
+
+    이모지는 쓰지 않는다: 출력을 파일로 돌리면 Windows 콘솔 글자표(cp949)가 이모지를 못 써서 멈췄다 (2026-12-12).
+    """
+    d = turn.decision
+    if d.parse_error:
+        return "실패"
+    a = d.action
+    who = names.get(a.target, "?") if a.target else ""
+    text = {
+        "fish": f"낚{a.n}", "dry": f"말{a.n}", "rest": "쉼",
+        "give": f"{memory.GIVE_KIND_LABELS.get(a.give_kind, a.give_kind)}→{who}{a.n}",
+        "take": f"가져감←{who}{a.n}",
+    }[a.kind]
+    if turn.inspected:
+        text = "확인→" + text
+    if d.clamped:
+        text += "*"
+    return text + ("+이불" if a.buy_blanket else "")
+
+
+def format_winter_actions(world: World, result: RunResult) -> str:
+    """날짜별 어부 행동 (검사 뒤). *: 잘렸거나 쉼으로 바뀜."""
+    names = _names(world)
+    rows = [["날"] + [f"{a.name}({a.model})" if a.model else a.name for a in world.agents]]
+    for d in result.days:
+        by_id = {t.agent_id: t for t in d.winter.turns}
+        rows.append([str(d.day)] + [
+            winter_action_cell(by_id[a.id], names) if a.id in by_id else "-" for a in world.agents
+        ])
+    lines = _cells(rows)
+    lines.append("(*: 범위를 넘어 잘렸거나 쉼으로 바뀜, +이불: 이불을 사겠다고 답함)")
+    return "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -817,7 +914,7 @@ def main(argv: list[str] | None = None) -> int:
     world = World.from_config(config)
     run_id = make_run_id(stamp, args.bot, seed)
     db_path = runs_dir / f"{run_id}.db"
-    conn = None if args.no_log else open_db(db_path)
+    conn = None if args.no_log else open_db(db_path, winter=config.winter is not None)
     try:
         logger = None
         if conn is not None:
@@ -829,7 +926,7 @@ def main(argv: list[str] | None = None) -> int:
         if conn is not None:
             conn.close()
     print(f"봇: {args.bot} · 시드: {seed}")
-    print(format_table(world, result))
+    print(format_winter_table(world, result) if config.winter is not None else format_table(world, result))
     if conn is not None:
         print(f"\n저장: {db_path}")
     return 0
