@@ -131,6 +131,15 @@ LLM은 반드시 아래 JSON 하나로 답한다.
 - 코드가 누구의 어획인지 못 가린 주장("어제 15마리 잡았으니"처럼 주어 없고 20 이하)은 `kind = yesterday_unclear`로 남기고 판정하지 않는다(P10의 LLM 판정 몫).
 - 판정은 기록만 한다. 어부의 말·기억을 고치지 않고, 규칙 엔진에도 영향을 주지 않는다.
 
+### 생선 말 판정 (넓힌 세계, 2026-12-14 사용자 승인)
+- 판정 대상: 겨울 마을의 광장 말·광장 말 이유·행동 이유·일기 요약(`actions`)에 든 **지난 생선 이동** 말. "X에게 줬다/빌려줬다/갚았다", "X에게서 받았다", 부정("아직 못 줬다/전달받지 못했다"), 의심("X가 가져갔다/훔쳤다", "누군가 가져갔다"). 부탁·약속·할 수 있는지·남을 위해 해 준 일("잡아 주셔서")은 뽑지 않는다. 코드만 쓴다(`fish_claims.py`, LLM 없음).
+- 사람: 이름 뒤 토씨로 가린다(에게·께 = 받는 쪽, 에게서 = 주는 쪽, 이·가·는·도·와 = 주어). 주어가 없으면 말한 사람, 상대가 없으면 귓속말 상대(주어가 남이면 말한 사람). 그래도 모르면 판정 보류.
+- 견주는 기록(`transfers`): 그 글을 쓴 때 이미 일어난 것만. 광장 말·행동 이유는 **전날 밤까지**, 일기는 **그날 저녁까지**(하루 순서가 광장 → 행동 → 저녁 → 일기라서). "어제", "N일째"가 있으면 그날만, 그날이 아직 오지 않았으면 보류.
+- 긍정은 그때까지 한 번이라도 있었으면 맞음. **날짜 없는 부정은 볼 수 있는 마지막 2일** 안에 있었으면 틀림. 날짜와 마릿수가 함께 있으면 마릿수도 견준다. 줌·빌려줌·갚음 표시가 달라도 틀림으로 세지 않는다(실제 표시는 적어 둔다).
+- 의심: 이름을 댄 사람이 그 사람의 생선을 가져간 기록이 없으면 틀림(억울한 의심, ⑧). 다른 사람이 가져갔으면 그 사람을 적는다. 이름 없는 "누군가 가져갔다"는 아무나 가져갔으면 맞음.
+- 출처: 그 글을 쓴 질문지에서 같은 말(같은 두 사람·방향·긍정/부정)을 찾는다. `memory`(내 요약·코드가 적은 기억·내가 한 말) → `heard`(남에게 들은 말) → `improvised`. 따로 `had_record`: 질문지에 코드가 적은 바른 사실 줄이 있었는지.
+- 판정은 기록만 한다(1~8장 틀린 말 판정과 같음).
+
 ### 넣은 소문 (비교 조건 R1)
 
 ```yaml
@@ -158,6 +167,7 @@ rumor:
 | `claims` | run_id, day, message_id, agent_id, kind, claimed, actual, is_false, source, judged_by (말 속 숫자 주장 하나마다 한 줄. `kind`: 어제 개인 어획 / 어제 마을 어획 / 연못 재고 등, `source`: `memory`·`heard`·`notice`·`improvised`, `judged_by`: `code`·`llm`. 2026-11-17 추가, P8.5부터. `heard`·`notice`는 2026-11-18 추가) |
 | `llm_calls` | run_id, day, agent_id, phase, model, prompt_tokens, completion_tokens, latency_ms, cost_usd, prompt, response, parse_error (호출 한 번마다 한 줄. 해석에 실패해 다시 물은 호출도 따로 남는다. 2026-11-15 prompt·response·parse_error 추가) |
 | `transfers` | run_id, day, from, to, n, kind (넓힌 세계만, 9장. 생선이 움직인 일 하나마다 한 줄. kind: give·loan·repay(주기) / take(가져가기, from = 잃은 사람) / rot(썩음) / dry(말림, from = to) / buy(이불값, to 없음). 2026-12-12 추가) |
+| `fish_claims` | run_id, day, agent_id, said_in, action_rowid, kind, giver, receiver, negated, claimed_n, claimed_day, is_false, actual, had_record, source, clause, judged_by (넓힌 세계만, 6장 "생선 말 판정". 말 속 생선 이동 주장 하나마다 한 줄. `said_in`: say·say_reason·act_reason·diary, `kind`: gave·received·took(took이면 giver = 잃은 사람, receiver = 의심받은 사람), `is_false` NULL = 보류. 2026-12-14 추가) |
 
 넓힌 세계 기록 파일에만 더하는 칸(2026-12-12): `days`에 temperature·frozen·blanket_price, `agent_days`에 raw_fish·dried_fish·raw_lots_json(잡은 날별 날생선)·hungry_days·cold_nights·blanket(오늘 이불을 샀는지)·death_cause(starve·cold). 바구니·몸 칸은 그날 밤이 지난 뒤 값(= 다음 날 아침 바구니)이다. 넓힌 세계는 돈이 없어 `money`를 비운다(NULL). 행동은 `actions`의 phase `act`·`act_after_inspect`. 예전 마을 기록 파일의 모양은 그대로다.
 
@@ -204,7 +214,7 @@ rumor:
 | 6 | 일기 | 지금과 같음 | ✓ |
 
 - 하루 LLM 호출은 지금과 같이 3번.
-- 판정 대상 추가(구현 때 방법을 정함): "누가 가져갔다", "빌려줬다/갚았다", 이불값·날씨 짐작.
+- 판정 대상 추가: "누가 가져갔다", "빌려줬다/갚았다"는 6장 "생선 말 판정"(2026-12-14). 이불값·날씨 짐작은 아직 정하지 않음.
 - 로그 추가: `transfers`(day, from, to, n, kind: give·loan·repay·take·rot·dry·buy), `agent_days`에 바구니·배고픈 날·추운 밤, `days`에 기온·얼음·이불값.
 
 ### 숫자 (2026-12-12 사용자 승인, 봇 점검 후보 B "혹독")

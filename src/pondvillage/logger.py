@@ -138,6 +138,26 @@ CREATE TABLE IF NOT EXISTS transfers (
     n INTEGER NOT NULL,
     kind TEXT NOT NULL
 );
+-- 생선 말 판정 (fish_claims.py, SPEC 6·7장, 2026-12-14 추가). 말 속 "줬다·받았다·가져갔다" 하나마다 한 줄.
+CREATE TABLE IF NOT EXISTS fish_claims (
+    run_id TEXT NOT NULL,
+    day INTEGER NOT NULL,
+    agent_id TEXT NOT NULL,       -- 말한(쓴) 어부
+    said_in TEXT NOT NULL,        -- say(광장 말) / say_reason / act_reason / diary
+    action_rowid INTEGER NOT NULL,-- actions 표의 줄
+    kind TEXT NOT NULL,           -- gave / received / took
+    giver TEXT,                   -- 생선을 잃은 쪽 (took이면 잃은 사람), 모르면 NULL
+    receiver TEXT,                -- 생선을 얻은 쪽 (took이면 의심받은 사람), 모르면 NULL
+    negated INTEGER NOT NULL,     -- "못 줬다" 같은 부정이면 1
+    claimed_n INTEGER,
+    claimed_day INTEGER,
+    is_false INTEGER,             -- NULL = 판정 보류
+    actual TEXT,
+    had_record INTEGER,           -- 그 질문지에 코드가 적은 바른 사실 줄이 있었나
+    source TEXT,                  -- memory / heard / improvised
+    clause TEXT NOT NULL,
+    judged_by TEXT NOT NULL
+);
 """
 
 # money는 넓힌 세계에서 비운다(돈이 없다). 그래서 agent_days.money는 NULL을 받는다 (예전 마을은 늘 채움).
