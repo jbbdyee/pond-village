@@ -710,7 +710,8 @@ def run_llm_village(
 
     cap = config.llm.cost_cap_usd if cost_cap_usd is None else cost_cap_usd
     caller = llm.LLMCaller(
-        config.llm.base_url, config.llm.temperature, meter=llm.CostMeter(cap), record=record, allow_paid=allow_paid
+        config.llm.base_url, config.llm.temperature, meter=llm.CostMeter(cap), record=record, allow_paid=allow_paid,
+        max_tokens=config.llm.max_tokens,
     )
     agents = build_llm_agents(config, caller, models)
     out = VillageRun(run_id, db_path, world, calls)

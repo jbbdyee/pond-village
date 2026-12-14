@@ -91,6 +91,7 @@ class LLMResult:
     reasoning_tokens: int = 0  # 출력 중 "생각" 토큰 (꺼졌으면 0이어야 한다)
     billed_usd: float | None = None  # 서버가 알려 준 실제 청구액 (OpenRouter usage.cost, 없으면 None)
     refused: str | None = None  # 회사 정책 필터가 질문을 거절했으면 그 이유 (text는 빈 글)
+    truncated: bool = False  # 답 길이 상한(max_tokens)에 닿아 서버가 끊었으면 True (finish_reason "length")
 
 
 # 서버는 살아 있는데 모델이 답을 끝내지 못한 경우 (P8에서 만남: 같은 말을 되풀이하다
@@ -104,6 +105,12 @@ ABORT_MARKERS = ("prediction aborted", "token repeat limit")
 # 붙여 따로 셀 수 있게 한다 (안 함 = 0마리라 연못을 돕기 때문에, 잦으면 그 모델 마을만 덕을 본다).
 POLICY_MARKERS = ("usage policy", "flagged as potentially violating")
 POLICY_REFUSAL = "정책 거절"
+
+# 답이 길이 상한(max_tokens)에 닿아 잘린 경우 (2026-12-13 P10 연습 판에서 만남: luna가 정상 JSON 뒤로
+# 멈추지 않고 65,536토큰을 이어 씀. P9에도 3번). 상한이 없으면 OpenRouter는 잔액이 적을 때 "가장 길게 쓸
+# 경우" 값을 미리 잡아 402로 막기도 한다. 잘린 답은 JSON으로 읽히더라도 믿지 않고, 잘린 글을 붙이지 않은
+# 채 같은 질문을 한 번 더 한다. 또 잘리면 "아무것도 안 함", parse_error는 TRUNCATED로 시작해 따로 센다.
+TRUNCATED = "답 길이 상한에서 잘림"
 
 
 # 서버가 "너무 자주 부른다"(429)고 막은 경우 (P9 준비 ④ 뒷정리에서 만남: OpenRouter가 새 계정의 luna를
@@ -249,12 +256,14 @@ def chat(
     json_mode: bool = False,
     client: OpenAI | None = None,
     allow_paid: bool = False,
+    max_tokens: int | None = None,
 ) -> LLMResult:
     """LLM에 한 번 묻는다. 유료 관문을 못 넘으면 호출하지 않고 멈춘다.
 
     json_mode: True면 "JSON 객체 하나로만 답하라"고 서버에 요청한다
                (OpenAI 호환 `response_format={"type": "json_object"}`, Ollama도 지원).
     allow_paid: True일 때만 로컬이 아닌 주소를 부른다. 그때는 생각하기 끄기를 함께 보낸다.
+    max_tokens: 답 길이 상한(토큰). None이면 보내지 않는다(서버 기본값). 닿으면 result.truncated.
     """
     check_paid_allowed(base_url, model, allow_paid)
     client = client or make_client(base_url)
@@ -262,6 +271,8 @@ def chat(
     extra: dict = {"response_format": {"type": "json_object"}} if json_mode else {}
     if not is_local(base_url):
         extra["extra_body"] = REASONING_OFF
+    if max_tokens is not None:
+        extra["max_tokens"] = max_tokens
     response = client.chat.completions.create(
         model=model, messages=messages, temperature=temperature, **extra
     )
@@ -269,14 +280,16 @@ def chat(
     usage = response.usage
     reasoning = _get(usage, "completion_tokens_details", "reasoning_tokens")
     billed = _get(usage, "cost")
+    choice = response.choices[0]
     return LLMResult(
-        text=response.choices[0].message.content or "",
+        text=choice.message.content or "",
         model=model,
         prompt_tokens=usage.prompt_tokens if usage else 0,
         completion_tokens=usage.completion_tokens if usage else 0,
         latency_ms=latency_ms,
         reasoning_tokens=int(reasoning) if isinstance(reasoning, (int, float)) else 0,
         billed_usd=float(billed) if isinstance(billed, (int, float)) else None,
+        truncated=getattr(choice, "finish_reason", None) == "length",
     )
 
 
@@ -360,8 +373,10 @@ class LLMCaller:
         client: OpenAI | None = None,
         allow_paid: bool = False,
         sleep: Callable[[float], None] = time.sleep,
+        max_tokens: int | None = None,
     ) -> None:
         self.base_url = base_url
+        self.max_tokens = max_tokens  # 답 길이 상한. None이면 보내지 않음 (P9까지의 호출 조건)
         self.temperature = temperature
         self.meter = meter or CostMeter(None)
         self.record = record
@@ -392,6 +407,7 @@ class LLMCaller:
                 return chat(
                     messages, model=model, base_url=self.base_url, temperature=self.temperature,
                     json_mode=True, client=self.client, allow_paid=self.allow_paid,
+                    max_tokens=self.max_tokens,
                 )
             except RateLimitError as e:
                 if is_quota_exhausted(e) or waits >= RATE_LIMIT_MAX_TRIES:
@@ -434,7 +450,8 @@ class LLMCaller:
     ) -> JsonReply:
         """JSON 하나를 받아 온다. 해석 실패면 1번 더 묻고, 그래도 실패면 data=None (멈추지 않음).
 
-        모델이 답을 끝내지 못한 경우(aborted)와 정책 필터가 거절한 경우(refused)도 해석 실패로 친다.
+        모델이 답을 끝내지 못한 경우(aborted)와 정책 필터가 거절한 경우(refused), 답 길이 상한에서
+        잘린 경우(truncated)도 해석 실패로 친다. 잘린 답은 JSON으로 읽혀도 쓰지 않는다.
         다시 물을 때는 빈 답을 붙이지 않고 같은 질문을 그대로 한 번 더 한다 (temperature 0.7이라 다른 답이
         나올 수 있다).
         """
@@ -446,6 +463,8 @@ class LLMCaller:
                 data, error = None, f"모델이 답을 끝내지 못함: {result.aborted}"
             elif result.refused:
                 data, error = None, f"{POLICY_REFUSAL}: {result.refused}"
+            elif result.truncated:
+                data, error = None, f"{TRUNCATED}: {result.completion_tokens}토큰"
             else:
                 data, error = parse_json(result.text)
             cost = estimate_cost(self.base_url, model, result.prompt_tokens, result.completion_tokens)
@@ -460,8 +479,8 @@ class LLMCaller:
             self.meter.add(cost)  # 기록한 뒤에 검사: 상한을 넘긴 호출도 남는다
             if data is not None:
                 return JsonReply(data, None, attempt)
-            if result.aborted or result.refused:
-                continue
+            if result.aborted or result.refused or result.truncated:
+                continue  # 망가진 답을 붙이지 않고 같은 질문을 그대로 다시
             convo = convo + [
                 {"role": "assistant", "content": result.text},
                 {"role": "user", "content": RETRY_NUDGE},

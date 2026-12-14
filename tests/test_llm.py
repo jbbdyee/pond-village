@@ -122,8 +122,12 @@ class SeqClient:
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
+        finish = "stop"
+        if isinstance(answer, tuple):  # (글, finish_reason): 답 길이 상한에서 잘린 답 흉내
+            answer, finish = answer
         usage = SimpleNamespace(prompt_tokens=50, completion_tokens=10)
-        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=answer))], usage=usage)
+        message = SimpleNamespace(content=answer)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason=finish)], usage=usage)
 
     def _list(self):
         if isinstance(self._models, Exception):
@@ -517,3 +521,59 @@ def test_caller_error_message_never_contains_key():
     with pytest.raises(llm.LLMUnavailable) as info:
         caller.ask_json([{"role": "user", "content": "hi"}], model=PAID_MODEL)
     assert FAKE_KEY not in str(info.value)
+
+
+# ---------------------------------------------------------------- 답 길이 상한 (2026-12-14)
+
+
+def test_chat_sends_max_tokens_only_when_given_and_reads_length_stop():
+    client = SeqClient([("{", "length"), "{}"])
+    cut = llm.chat([{"role": "user", "content": "q"}], model="m", client=client, max_tokens=2048)
+    assert client.calls[0]["max_tokens"] == 2048 and cut.truncated
+    whole = llm.chat([{"role": "user", "content": "q"}], model="m", client=client)
+    assert "max_tokens" not in client.calls[1] and not whole.truncated
+
+
+def test_caller_passes_its_max_tokens_to_every_call():
+    client = SeqClient(['{"a": 1}'])
+    llm.LLMCaller(client=client, max_tokens=2048).ask_json([{"role": "user", "content": "q"}], model="m")
+    assert client.calls[0]["max_tokens"] == 2048
+
+
+def test_truncated_answer_is_asked_again_without_the_broken_text():
+    """P10 연습 판: luna가 정상 JSON 뒤로 65,536토큰을 이어 씀. 잘린 글을 붙이지 않고 같은 질문만 다시."""
+    records = []
+    client = SeqClient([('{"action": "say"', "length"), '{"action": "say", "message": "m"}'])
+    reply = caller(client, records).ask_json([{"role": "user", "content": "q"}], model="m")
+    assert reply.data == {"action": "say", "message": "m"} and reply.calls == 2
+    assert client.calls[1]["messages"] == client.calls[0]["messages"]
+    assert records[0].parse_error.startswith(llm.TRUNCATED) and records[1].parse_error is None
+
+
+def test_truncated_answer_is_not_trusted_even_if_it_reads_as_json():
+    """P10 6일째: 정상 JSON 뒤에 빈칸만 6만 토큰 → 읽히긴 했다. 잘린 답은 그래도 쓰지 않는다."""
+    client = SeqClient([('{"action": "rest"}' + " " * 50, "length"), '{"action": "fish"}'])
+    reply = caller(client).ask_json([{"role": "user", "content": "q"}], model="m")
+    assert reply.data == {"action": "fish"}
+
+
+def test_truncated_twice_becomes_do_nothing_and_is_countable():
+    records = []
+    client = SeqClient([("{", "length"), ("{", "length")])
+    reply = caller(client, records).ask_json([{"role": "user", "content": "q"}], model="m")
+    assert reply.data is None and llm.TRUNCATED in reply.parse_error
+    assert all(r.parse_error.startswith(llm.TRUNCATED) for r in records)
+
+
+def test_max_tokens_is_in_winter_configs_only_not_in_p9():
+    """겨울 마을(P10~)만 상한 2048. P9를 같은 조건으로 다시 돌릴 수 있게 base_v1·base에는 없다."""
+    from pondvillage.experiment import load_experiment, village_config
+    from pondvillage.world import load_config
+
+    assert load_config("configs/winter.yaml").llm.max_tokens == 2048
+    assert load_config("configs/base_v1.yaml").llm.max_tokens is None
+    assert load_config("configs/base.yaml").llm.max_tokens is None
+    for path, expected in (("configs/p10_try.yaml", 2048), ("configs/p9_mixed.yaml", None)):
+        exp = load_experiment(path)
+        cfg = village_config(exp.base_raw, exp.villages[0], exp.llm)
+        assert cfg.llm.max_tokens == expected, path

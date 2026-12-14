@@ -167,6 +167,7 @@ class LLMConfig:
     temperature: float = 0.7
     persona_enabled: bool = False  # False면 이름만 준다 (1단계 모델 마을, SPEC 2장)
     cost_cap_usd: float | None = None  # 실행 1회 비용 상한. 넘으면 즉시 멈춘다
+    max_tokens: int | None = None  # 답 길이 상한(토큰). None이면 보내지 않음 (P9까지). 겨울 설정은 2048
 
 
 @dataclass(frozen=True)
