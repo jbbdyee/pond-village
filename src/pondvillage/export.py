@@ -94,7 +94,22 @@ def load_run(conn: sqlite3.Connection, run_id: str) -> dict:
     if is_winter_run:
         out["winter"] = True
         out["transfers"] = load_transfers(conn, run_id)
+        out["loss_cause_shown"] = loss_cause_shown(conn, run_id)
     return out
+
+
+def loss_cause_shown(conn: sqlite3.Connection, run_id: str) -> bool:
+    """그 마을 어부가 아침 공지에서 썩은 수를 따로 봤는지 (설정 show_loss_cause, SPEC 9장 빈칸 18).
+
+    설정은 기록 파일에 없어서, 실제 질문지에 "밤사이 썩어 버린 생선" 줄이 있었는지로 가린다.
+    한 번도 안 썩은 마을은 어느 쪽이든 화면이 같다.
+    """
+    if not _table_exists(conn, "llm_calls"):
+        return False
+    row = conn.execute(
+        "SELECT 1 FROM llm_calls WHERE run_id = ? AND prompt LIKE '%밤사이 썩어 버린 생선%' LIMIT 1", (run_id,)
+    ).fetchone()
+    return row is not None
 
 
 def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
@@ -105,10 +120,12 @@ def load_transfers(conn: sqlite3.Connection, run_id: str) -> list[dict]:
     """넓힌 세계에서 생선이 오간 일 (SPEC 9장 transfers): 줌·빌려줌·갚음·가져감·썩음·말림·이불값."""
     if not _table_exists(conn, "transfers"):
         return []
+    hidden = "hidden" if _has_column(conn, "transfers", "hidden") else "NULL"
     return [
-        {"day": day, "from": frm, "to": to, "n": n, "kind": kind}
-        for day, frm, to, n, kind in conn.execute(
-            'SELECT day, "from", "to", n, kind FROM transfers WHERE run_id = ? ORDER BY day, rowid', (run_id,)
+        {"day": day, "from": frm, "to": to, "n": n, "kind": kind, "hidden": hid}
+        for day, frm, to, n, kind, hid in conn.execute(
+            f'SELECT day, "from", "to", n, kind, {hidden} FROM transfers WHERE run_id = ? ORDER BY day, rowid',
+            (run_id,),
         )
     ]
 

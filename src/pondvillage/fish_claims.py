@@ -21,6 +21,11 @@
 
 판정은 기록만 한다. 어부의 말·기억도, 규칙 엔진도 건드리지 않는다.
 
+보고서에는 의심(⑧)을 읽는 숫자 세 가지를 더 적는다 (2026-12-15 사용자 승인, SPEC 6장):
+   - 줄어든 아침: 어부마다 아침 공지에서 "밤사이 줄어든 생선"을 본 날 수 (썩음 + 가져가기). 의심할 기회의 수.
+   - 가려진 도둑질: 가져간 것 중 그날 밤 어차피 썩었을 수(`transfers.hidden`). 전부 가려졌으면 주인은 알 길이 없다.
+   - ⑧ 두 갈래: 틀린 의심 중 진짜 범인이 따로 있는 것(⑧-가)과, 그 기간에 아무도 안 가져간 것(⑧-나).
+
     uv run python -m pondvillage.fish_claims                # runs/ 겨울 기록 전부 → runs/fish_claims_report.md
     uv run python -m pondvillage.fish_claims --write        # 위 + 각 기록 파일의 fish_claims 표도 채움
     uv run python -m pondvillage.fish_claims runs/a.db
@@ -375,6 +380,8 @@ class RunResult:
     names: dict[str, str]  # 이름 → id
     rows: list[Row]
     texts: int  # 읽은 글 수
+    loss_mornings: dict[str, int] = field(default_factory=dict)  # 어부 id → 줄어든 생선을 본 아침 수
+    takes: list[tuple[int, str, str, int, int | None]] = field(default_factory=list)  # (날, 잃은, 가져간, 수, 가려진 수)
 
     def name_of(self, aid: str | None) -> str:
         if aid is None:
@@ -424,6 +431,34 @@ def _texts(conn: sqlite3.Connection, run_id: str):
             yield rowid, day, agent, phase, SAID_DIARY, data["summary"], None
 
 
+def suspicion_branch(r: Row) -> str | None:
+    """틀린 의심(⑧)의 갈래: "가" = 진짜 범인이 따로 있음, "나" = 그 기간에 아무도 안 가져감. 의심이 아니거나 틀리지 않으면 None."""
+    if r.claim.kind != KIND_TOOK or r.is_false != 1:
+        return None
+    return "가" if r.actual.startswith("가져간 사람은") else "나"
+
+
+def _has_col(conn: sqlite3.Connection, table: str, col: str) -> bool:
+    return any(row[1] == col for row in conn.execute(f"PRAGMA table_info({table})"))
+
+
+def loss_mornings(conn: sqlite3.Connection, run_id: str) -> dict[str, int]:
+    """어부마다 아침 공지에서 밤사이 줄어든 생선(썩음 + 가져가기)을 본 날 수.
+
+    d일 밤에 줄어든 것은 d+1일 아침에 보인다. 그 아침이 기록에 있고(마을이 d+1일까지 갔고)
+    그 어부가 d일 밤을 넘겨 살아 있었을 때만 센다.
+    """
+    last = conn.execute("SELECT MAX(day) FROM days WHERE run_id=?", (run_id,)).fetchone()[0] or 0
+    alive = {(d, a) for d, a in conn.execute("SELECT day, agent_id FROM agent_days WHERE run_id=? AND alive=1", (run_id,))}
+    seen: dict[str, set[int]] = defaultdict(set)
+    for day, src in conn.execute(
+        "SELECT day, \"from\" FROM transfers WHERE run_id=? AND kind IN ('rot', 'take') AND n > 0", (run_id,)
+    ):
+        if day + 1 <= last and (day, src) in alive:
+            seen[src].add(day + 1)
+    return {a: len(days) for a, days in seen.items()}
+
+
 def analyze_run(conn: sqlite3.Connection, run_id: str) -> RunResult:
     names = agent_names(conn, run_id)
     transfers = conn.execute(
@@ -451,7 +486,11 @@ def analyze_run(conn: sqlite3.Connection, run_id: str) -> RunResult:
             is_false, actual = judge(c, cut, transfers)
             source, had = find_source(c, pool)
             rows.append(Row(run_id, day, agent, said_in, rowid, c, is_false, actual, had, source, models.get(agent)))
-    return RunResult(run_id, names, rows, count)
+    hidden = "hidden" if _has_col(conn, "transfers", "hidden") else "NULL"
+    takes = conn.execute(
+        f'SELECT day, "from", "to", n, {hidden} FROM transfers WHERE run_id=? AND kind=\'take\' ORDER BY rowid', (run_id,)
+    ).fetchall()
+    return RunResult(run_id, names, rows, count, loss_mornings(conn, run_id), [tuple(t) for t in takes])
 
 
 def write_rows(conn: sqlite3.Connection, result: RunResult) -> None:
@@ -497,6 +536,30 @@ def _who(res: RunResult, c: FishClaim) -> str:
     return f"{res.name_of(c.giver)} → {res.name_of(c.receiver)}"
 
 
+def _suspicion_lines(results: list[RunResult]) -> list[str]:
+    """의심(⑧)을 읽는 숫자: 의심할 기회(줄어든 아침), 가려진 도둑질, 틀린 의심의 두 갈래."""
+    lines = ["", "## 의심할 기회와 ⑧ 갈래", "",
+             "줄어든 아침 = 아침 공지에서 밤사이 줄어든 생선을 본 날 수(썩음 + 가져가기). "
+             "⑧-가 = 진짜 범인이 따로 있는데 엉뚱한 사람을 지목, ⑧-나 = 그 기간에 아무도 안 가져갔는데 지목.", "",
+             "| 마을 | 어부 | 줄어든 아침 | 의심 말 | 맞은 의심 | ⑧-가 | ⑧-나 |", "|---|---|---|---|---|---|---|"]
+    for res in results:
+        agents = sorted(set(res.names.values()) | set(res.loss_mornings))
+        for aid in agents:
+            took = [r for r in res.rows if r.agent_id == aid and r.claim.kind == KIND_TOOK]
+            br = Counter(suspicion_branch(r) for r in took)
+            lines.append(f"| {res.run_id} | {res.name_of(aid)} | {res.loss_mornings.get(aid, 0)} | {len(took)} | "
+                         f"{sum(r.is_false == 0 for r in took)} | {br['가']} | {br['나']} |")
+    lines += ["", "| 마을 | 가져가기 | 가져간 생선 | 그중 가려진 생선 | 주인이 알 길 없는 가져가기 |", "|---|---|---|---|---|"]
+    for res in results:
+        known = [t for t in res.takes if t[4] is not None]
+        hidden = sum(t[4] for t in known)
+        whole = sum(1 for t in known if t[4] == t[3])
+        note = "" if len(known) == len(res.takes) else " (예전 기록이라 가려진 수 없음)"
+        lines.append(f"| {res.run_id} | {len(res.takes)}번 | {sum(t[3] for t in res.takes)}마리 | "
+                     f"{hidden}마리{note} | {whole}번 |")
+    return lines
+
+
 def report_markdown(results: list[RunResult]) -> str:
     rows = [r for res in results for r in res.rows]
     false = [r for r in rows if r.is_false == 1]
@@ -516,6 +579,7 @@ def report_markdown(results: list[RunResult]) -> str:
         k = Counter(r.claim.kind for r in sub)
         lines.append(f"| {label} | {k[KIND_GAVE]} | {k[KIND_RECEIVED]} | {k[KIND_TOOK]} | "
                      f"{sum(r.is_false == 1 for r in sub)} |")
+    lines += _suspicion_lines(results)
     for res in results:
         lines += ["", f"## {res.run_id}", "",
                   "| 날 | 누가 | 글 | 말 | 사람 | 판정 | 실제 | 출처 | 바른 기억 줄 |", "|---|---|---|---|---|---|---|---|---|"]

@@ -137,6 +137,9 @@ class Transfer:
 
     kind: give·loan·repay(주기) / take(가져가기) / rot(썩음) / dry(말리기) / buy(이불값).
     rot·buy는 받는 사람이 없고(dst=None), dry는 자기 자신이다.
+    hidden: take에서만 쓴다. 가져간 것 중 그날 밤 어차피 썩었을 날생선 수. 주인이 아침에 보는
+    "밤사이 줄어든 수"는 이만큼 도둑이 없었을 때와 같다(hidden == n이면 그 가져가기는 주인이 알 길이 없다).
+    판정에는 쓰지 않는 기록용 숫자다 (SPEC 9장 빈칸 18).
     """
 
     day: int
@@ -144,6 +147,7 @@ class Transfer:
     dst: str | None
     n: int
     kind: str
+    hidden: int = 0
 
 
 @dataclass
@@ -343,21 +347,28 @@ def eat_and_starve(world: World) -> tuple[list[str], list[str]]:
     return unfed, fallen
 
 
-def take_fish(world: World, thief: Agent, victim_id: str | None, n: int) -> int:
-    """가져가기(밤, 몰래): 상대 바구니에 있는 만큼만. 상대는 아침에 "그 밖에 줄어든 수"만 본다."""
-    if not _winter(world).parts.take or victim_id is None or victim_id == thief.id or n <= 0:
-        return 0
+def take_fish(world: World, thief: Agent, victim_id: str | None, n: int) -> tuple[int, int]:
+    """가져가기(밤, 몰래): 상대 바구니에 있는 만큼만. 상대는 아침에 줄어든 수만 본다.
+
+    (가져간 수, 그중 그날 밤 어차피 썩었을 날생선 수)를 돌려준다. 오래된 날생선부터 가져가므로
+    썩기 직전 생선이 먼저 나가고, 그만큼은 주인이 보는 줄어든 수에 티가 나지 않는다.
+    가져간 썩을 생선은 잡은 날을 그대로 지녀 도둑 바구니에서 그날 밤 썩는다.
+    """
+    w = _winter(world)
+    if not w.parts.take or victim_id is None or victim_id == thief.id or n <= 0:
+        return 0, 0
     try:
         victim = world.get_agent(victim_id)
     except KeyError:
-        return 0
+        return 0, 0
     if not victim.alive:
-        return 0
+        return 0, 0
     lots, dried = take_out(victim, n)
     put_in(thief, lots, dried)
     got = sum(lots.values()) + dried
+    hidden = sum(k for d, k in lots.items() if world.day - d >= w.rot_days) if w.parts.rot else 0
     victim.lost_last_night += got
-    return got
+    return got, hidden
 
 
 def cold_night(world: World) -> list[str]:
@@ -448,9 +459,9 @@ def run_winter_day(
     for agent in world.alive_agents():
         act = actions.get(agent.id)
         if act and act.kind == W_TAKE:
-            k = take_fish(world, agent, act.target, act.n)
+            k, hidden = take_fish(world, agent, act.target, act.n)
             if k:
-                res.transfers.append(Transfer(day, act.target, agent.id, k, "take"))
+                res.transfers.append(Transfer(day, act.target, agent.id, k, "take", hidden))
     res.froze = cold_night(world)
     for agent_id, k in rot_fish(world).items():
         res.transfers.append(Transfer(day, agent_id, None, k, "rot"))

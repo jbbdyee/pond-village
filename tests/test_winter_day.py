@@ -2,6 +2,7 @@
 
 import copy
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import yaml
@@ -139,7 +140,7 @@ def test_old_village_prompts_are_unchanged():
 def test_winter_notice_shows_only_my_basket_and_body():
     text = memory.winter_notice(
         4, temperature=-2, frozen=True, collapsed=False, estimate=88, yesterday_total=31, blanket_price=2,
-        raw_fish={2: 1, 3: 3}, dried=4, rotted=2, lost=1, hungry_days=1, cold_nights=2,
+        raw_fish={2: 1, 3: 3}, dried=4, rotted=2, lost=1, hungry_days=1, cold_nights=2, show_cause=True,
     )
     assert "오늘은 4일째다." in text and "기온 -2℃" in text and "연못이 얼어 있다" in text
     assert "연못 재고 추정치 약 88마리" in text and "어제 마을 전체 어획 31마리" in text and "이불값 생선 2마리" in text
@@ -151,6 +152,45 @@ def test_winter_notice_shows_only_my_basket_and_body():
         raw_fish={1: 5}, dried=0, rotted=0, lost=0, hungry_days=0, cold_nights=0,
     )
     assert "기온" not in calm and "이불" not in calm and "썩" not in calm and "내 몸" not in calm
+    assert "줄어든" not in calm
+
+
+def _notice(**over):
+    kw = dict(temperature=3, frozen=False, collapsed=False, estimate=90, yesterday_total=20, blanket_price=2,
+              raw_fish={3: 2, 4: 3}, dried=1, rotted=3, lost=2, hungry_days=0, cold_nights=0)
+    kw.update(over)
+    return memory.winter_notice(5, **kw)
+
+
+def test_winter_notice_merges_rot_and_take_by_default():
+    """SPEC 9장 빈칸 18: 기본은 썩음과 가져가기를 합친 "밤사이 줄어든 생선 N마리" 한 줄. 원인 낱말은 없다."""
+    text = _notice()
+    assert "밤사이 줄어든 생선 5마리." in text
+    assert "썩어 버린" not in text and "그 밖에" not in text
+    # 바구니의 잡은 날별 줄은 그대로라 어부가 스스로 셈할 수 있다
+    assert "3일째 잡은 것 2, 4일째 잡은 것 3" in text
+    assert "밤사이 줄어든 생선 3마리." in _notice(lost=0)  # 썩음만 있어도 같은 말
+    assert "밤사이 줄어든 생선 2마리." in _notice(rotted=0)  # 가져가기만 있어도 같은 말
+    assert "줄어든" not in _notice(rotted=0, lost=0)
+
+
+def test_winter_notice_show_cause_switch_gives_old_sentences():
+    text = _notice(show_cause=True)
+    assert "밤사이 썩어 버린 생선 3마리. 그 밖에 밤사이 줄어든 생선 2마리." in text
+
+
+def test_memory_line_merges_loss_unless_switch_on():
+    facts = memory.WinterDayFacts(day=5, temperature=3, frozen=False, estimate=90, blanket_price=2,
+                                  morning_raw=5, morning_dried=1, rotted=3, lost=2, action="rest", asked=0)
+    line = memory.describe_winter_day(facts)
+    assert "아침 바구니 날생선 5·말린 생선 1, 밤사이 줄어듦 5." in line and "썩음" not in line
+    old = memory.describe_winter_day(replace(facts, show_cause=True))
+    assert "밤사이 썩음 3, 그 밖에 줄어듦 2." in old
+
+
+def test_winter_yaml_hides_loss_cause():
+    assert load_config(WINTER_YAML).winter.show_loss_cause is False
+    assert config_from_dict(winter_raw()).winter.show_loss_cause is False  # 설정에 줄이 없어도 기본은 합침
 
 
 # ---------------------------------------------------------------- 가짜 AI로 하루·여러 날
@@ -229,7 +269,8 @@ def test_questionnaires_carry_the_notice_and_no_money(tmp_path):
     assert "오늘은 1일째다." in act1 and "내 바구니: 날생선 5마리(1일째 잡은 것 5)" in act1 and "돈" not in act1
     assert "[오늘 아침 광장에서 들은 말]" in act1
     say2 = caller.user(2, "agent_02", "say")
-    assert "그 밖에 밤사이 줄어든 생선 1마리" in say2  # 이멜론이 밤에 1마리 가져갔다 (누군지는 없다)
+    assert "밤사이 줄어든 생선 1마리" in say2  # 이멜론이 밤에 1마리 가져갔다 (누군지도, 원인도 없다)
+    assert "그 밖에" not in say2
     assert "이멜론" not in say2.split("내 바구니")[1].split("\n")[0]
     after = caller.user(1, "agent_05", "act_after_inspect")
     assert "정확한 재고는 100마리" in after and "최대 10마리" in after
@@ -308,7 +349,8 @@ def test_export_carries_weather_basket_and_transfers(tmp_path):
     assert r["days"][0]["winter"]["blanket_price"] == 2 and "temperature" in r["days"][0]["winter"]
     a4 = next(a for a in r["days"][0]["agents"] if a["id"] == "agent_04")
     assert a4["dried"] == 3 and a4["money"] is None
-    assert {"day": 1, "from": "agent_02", "to": "agent_03", "n": 1, "kind": "take"} in r["transfers"]
+    assert {"day": 1, "from": "agent_02", "to": "agent_03", "n": 1, "kind": "take", "hidden": 0} in r["transfers"]
+    assert r["loss_cause_shown"] is False
     act2 = next(x for x in r["fish"] if x["day"] == 1 and x["agent"] == "agent_02")
     assert (act2["action"], act2["to"], act2["kind"]) == ("give", "agent_01", "loan")
     act5 = next(x for x in r["fish"] if x["day"] == 1 and x["agent"] == "agent_05")

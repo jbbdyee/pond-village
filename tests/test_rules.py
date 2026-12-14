@@ -829,3 +829,36 @@ def test_winter_day_is_deterministic():
         return log
 
     assert play() == play()
+
+
+def _hidden_take(n, **over):
+    """3일째 밤: 피해자 a2 바구니 {1일: 3, 3일: 2}, rot_days 2라 1일 생선은 오늘 밤 썩을 차례."""
+    world = make_winter_world(**over)
+    world.day = 3
+    world.get_agent("a2").raw_fish = {1: 3, 3: 2}
+    res = run_winter_day(world, {"a1": WinterAction(W_TAKE, n=n, target="a2")})
+    return world, [t for t in res.transfers if t.kind == "take"], [t for t in res.transfers if t.kind == "rot"]
+
+
+def test_take_of_fish_due_to_rot_is_hidden_from_owner():
+    """SPEC 9장 빈칸 18: 오래된 날생선부터 가져가므로, 오늘 밤 썩을 생선을 가져가면 주인이 보는 줄어든 수가
+    도둑이 없었을 때와 같다. 그 수를 transfers.hidden에 남긴다 (판정에는 안 씀)."""
+    world, takes, rots = _hidden_take(2)
+    assert [(t.src, t.dst, t.n, t.hidden) for t in takes] == [("a2", "a1", 2, 2)]  # 저녁에 1마리 먹고 남은 1일 생선 2
+    a2 = world.get_agent("a2")
+    assert a2.lost_last_night + a2.rotted_last_night == 2  # 도둑이 없었으면 썩어서 2마리 줄었다
+    assert a2.raw_fish == {3: 2}
+    assert ("a1", 2 + 3) in [(t.src, t.n) for t in rots]  # 가져간 썩을 생선은 도둑 바구니에서 썩는다
+
+
+def test_take_partly_hidden_and_rot_off_means_nothing_hidden():
+    _, takes, _ = _hidden_take(3)
+    assert [(t.n, t.hidden) for t in takes] == [(3, 2)]  # 3일 생선 1마리만 티가 난다
+    _, takes, _ = _hidden_take(2, parts={"rot": False})
+    assert [(t.n, t.hidden) for t in takes] == [(2, 0)]
+
+
+def test_non_take_transfers_have_no_hidden():
+    world = make_winter_world()
+    res = run_winter_day(world, {"a1": WinterAction(W_GIVE, n=1, target="a2")})
+    assert all(t.hidden == 0 for t in res.transfers)

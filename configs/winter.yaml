@@ -26,6 +26,7 @@ winter:
     rise_at_least: 4
     fall_at_most: 1
     step: 1
+  show_loss_cause: false # 아침 공지에 줄어든 생선의 원인(썩음/그 밖에)을 나눠 보일지. false = "밤사이 줄어든 N마리" 한 줄 (SPEC 9장 빈칸 18, 2026-12-15 사용자 승인). true = 2026-12-13 연습 판과 같은 공지
   parts:                 # 요소마다 켜고 끄기 (장면 원인 가르기용)
     hunger: true
     rot: true

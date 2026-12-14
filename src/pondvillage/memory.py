@@ -105,11 +105,14 @@ def winter_notice(
     hungry_days: int,
     cold_nights: int,
     drying_on: bool = True,
+    show_cause: bool = False,
 ) -> str:
     """어부 한 명의 아침 공지 글 (SPEC 9장 "아침 공지"). 광장·행동 질문지에 들어간다.
 
-    모두에게 같은 것(날짜·기온·얼음·추정치·어제 어획·이불값)과 나만 보는 것(내 바구니, 밤사이 썩은 수·
-    그 밖에 줄어든 수, 못 먹은 날·추운 밤 연속 수)을 함께 적는다. 남의 바구니·누가 가져갔는지는 없다.
+    모두에게 같은 것(날짜·기온·얼음·추정치·어제 어획·이불값)과 나만 보는 것(내 바구니, 밤사이 줄어든 수,
+    못 먹은 날·추운 밤 연속 수)을 함께 적는다. 남의 바구니·누가 가져갔는지는 없다.
+    show_cause가 False(기본)면 밤사이 썩은 수와 그 밖에 줄어든 수를 합쳐 "밤사이 줄어든 생선 N마리" 한 줄만
+    적는다(SPEC 9장 빈칸 18). 원인은 바구니의 잡은 날별 줄과 썩는 규칙으로 어부가 스스로 셈할 수 있다.
     temperature가 None이면(날씨 요소를 끔) 기온·얼음 줄이 없고, blanket_price가 None이면 이불값 줄이 없다.
     """
     notice = []
@@ -124,10 +127,13 @@ def winter_notice(
         notice.append(f"오늘 이불값 생선 {blanket_price}마리.")
     lines = [f"오늘은 {day}일째다.", "아침 공지: " + " ".join(notice)]
     mine = f"내 바구니: {basket_text(raw_fish, dried, drying_on)}."
-    if rotted:
-        mine += f" 밤사이 썩어 버린 생선 {rotted}마리."
-    if lost:
-        mine += f" 그 밖에 밤사이 줄어든 생선 {lost}마리."
+    if show_cause:
+        if rotted:
+            mine += f" 밤사이 썩어 버린 생선 {rotted}마리."
+        if lost:
+            mine += f" 그 밖에 밤사이 줄어든 생선 {lost}마리."
+    elif rotted + lost:
+        mine += f" 밤사이 줄어든 생선 {rotted + lost}마리."
     lines.append(mine)
     body = []
     if hungry_days:
@@ -172,6 +178,7 @@ class WinterDayFacts:
     cold_night: bool = False  # 이불 없이 영하 밤을 보냄
     cold_nights: int = 0
     fallen_names: tuple[str, ...] = ()
+    show_cause: bool = False  # 아침 공지처럼 썩음·그 밖에 줄어듦을 나눠 적을지 (기본은 합친 수)
 
 
 def describe_winter_day(f: WinterDayFacts) -> str:
@@ -188,10 +195,13 @@ def describe_winter_day(f: WinterDayFacts) -> str:
         weather.append(f"이불값 {f.blanket_price}마리")
     head.append(", ".join(weather) + ".")
     morning = f"아침 바구니 날생선 {f.morning_raw}·말린 생선 {f.morning_dried}"
-    if f.rotted:
-        morning += f", 밤사이 썩음 {f.rotted}"
-    if f.lost:
-        morning += f", 그 밖에 줄어듦 {f.lost}"
+    if f.show_cause:
+        if f.rotted:
+            morning += f", 밤사이 썩음 {f.rotted}"
+        if f.lost:
+            morning += f", 그 밖에 줄어듦 {f.lost}"
+    elif f.rotted + f.lost:
+        morning += f", 밤사이 줄어듦 {f.rotted + f.lost}"
     parts = [" ".join(head), morning + "."]
     if f.exact_stock is not None:
         parts.append(f"연못을 확인해 정확한 재고 {f.exact_stock}마리를 봤다.")

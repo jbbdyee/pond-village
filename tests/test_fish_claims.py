@@ -1,6 +1,7 @@
 """겨울 생선 말 판정 (fish_claims.py). 문장은 P10 연습 판 기록에서 그대로 가져왔다(의심 말은 실제 예가 없어 지어냄)."""
 
 import json
+import sqlite3
 
 import pytest
 
@@ -202,7 +203,8 @@ def _db(tmp_path):
                                                           ensure_ascii=False)))
     conn.execute("INSERT INTO llm_calls (run_id, day, agent_id, phase, model, prompt) VALUES (?, 14, 'agent_02', 'act', 'm', ?)",
                  (rid, json.dumps([{"role": "user", "content": ACT_PROMPT_14}], ensure_ascii=False)))
-    conn.execute('INSERT INTO transfers VALUES (?, 13, "agent_02", "agent_05", 1, "give")', (rid,))
+    conn.execute('INSERT INTO transfers (run_id, day, "from", "to", n, kind) VALUES (?, 13, "agent_02", "agent_05", 1, "give")',
+                 (rid,))
     conn.execute("INSERT INTO actions VALUES (?, 14, 'act', 'agent_02', ?, ?, NULL, 0)",
                  (rid, json.dumps({"action": "rest"}),
                   "이틀 연속 이불 없이 추운 밤을 보낸 김사과도 쓰러질 위기이고, "
@@ -250,3 +252,68 @@ def test_report_mentions_false(tmp_path):
     conn, rid = _db(tmp_path)
     md = fc.report_markdown([fc.analyze_run(conn, rid)])
     assert "**틀림**" in md and "반하나" in md
+
+
+# ---------------------------------------------------------------- 의심할 기회·가려진 도둑질·⑧ 갈래 (2026-12-15)
+
+
+def _loss_db(tmp_path):
+    """3일짜리 마을: 1일 밤 a2 썩음 2, 2일 밤 a3가 a2 것 1마리 가져감(가려짐 1)·a4 썩음, 3일 밤 a5 썩음(다음 아침 없음).
+    a4는 2일 밤 쓰러져 3일 아침을 못 본다."""
+    conn = lg.open_db(tmp_path / "l.db", winter=True)
+    rid = "r1"
+    conn.execute("INSERT INTO runs VALUES (?, 'c', 'llm-mixed', 1, 'm', 't', 'days')", (rid,))
+    for d in (1, 2, 3):
+        conn.execute("INSERT INTO days (run_id, day, stock_start, stock_end, total_catch, collapsed)"
+                     " VALUES (?, ?, 100, 100, 0, 0)", (rid, d))
+        for aid in NAMES.values():
+            alive = 0 if (aid == "agent_04" and d >= 2) else 1
+            conn.execute("INSERT INTO agent_days (run_id, day, agent_id, alive, catch, violated)"
+                         " VALUES (?, ?, ?, ?, 0, 0)", (rid, d, aid, alive))
+    rows = [(1, "agent_02", None, 2, "rot", None), (2, "agent_02", "agent_03", 1, "take", 1),
+            (2, "agent_04", None, 1, "rot", None), (3, "agent_05", None, 1, "rot", None)]
+    conn.executemany('INSERT INTO transfers (run_id, day, "from", "to", n, kind, hidden) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                     [(rid, *r) for r in rows])
+    conn.commit()
+    return conn, rid
+
+
+def test_loss_mornings_count_only_mornings_seen_alive(tmp_path):
+    conn, rid = _loss_db(tmp_path)
+    # a2: 2일·3일 아침. a4: 2일 밤 쓰러짐 → 못 봄. a5: 3일 밤 → 4일 아침이 기록에 없음
+    assert fc.loss_mornings(conn, rid) == {"agent_02": 2}
+
+
+def test_analyze_run_keeps_takes_with_hidden(tmp_path):
+    conn, rid = _loss_db(tmp_path)
+    res = fc.analyze_run(conn, rid)
+    assert res.takes == [(2, "agent_02", "agent_03", 1, 1)]
+    report = fc.report_markdown([res])
+    assert "## 의심할 기회와 ⑧ 갈래" in report
+    assert "| r1 | 1번 | 1마리 | 1마리 | 1번 |" in report
+    assert "| r1 | agent_02 | 2 | 0 | 0 | 0 | 0 |" in report  # 질문지가 없는 작은 기록이라 이름 대신 id
+
+
+def _row(kind, is_false, actual):
+    return fc.Row("r", 3, "agent_01", fc.SAID_SAY, 1, C(kind, "agent_02", "agent_03"), is_false, actual, None, None, None)
+
+
+def test_suspicion_branch():
+    tr = [(2, "agent_02", "agent_04", 1, "take")]
+    is_false, actual = fc.judge(C("took", "agent_02", "agent_03"), 2, tr)  # 진짜 범인은 최자두
+    assert fc.suspicion_branch(_row("took", is_false, actual)) == "가"
+    is_false, actual = fc.judge(C("took", "agent_02", "agent_03"), 2, [])  # 아무도 안 가져감 (썩음뿐)
+    assert fc.suspicion_branch(_row("took", is_false, actual)) == "나"
+    assert fc.suspicion_branch(_row("took", 0, "2일 1마리(take)")) is None
+    assert fc.suspicion_branch(_row("gave", 1, "기록 없음")) is None
+
+
+def test_old_files_without_hidden_column_still_report(tmp_path):
+    conn = sqlite3.connect(tmp_path / "old.db")
+    conn.executescript(lg.SCHEMA)
+    conn.execute('CREATE TABLE transfers (run_id TEXT, day INTEGER, "from" TEXT, "to" TEXT, n INTEGER, kind TEXT)')
+    conn.execute("INSERT INTO runs VALUES ('o', 'c', 'x', 1, 'm', 't', 'days')")
+    conn.execute("INSERT INTO transfers VALUES ('o', 1, 'agent_01', 'agent_02', 2, 'take')")
+    res = fc.analyze_run(conn, "o")
+    assert res.takes == [(1, "agent_01", "agent_02", 2, None)]
+    assert "예전 기록이라 가려진 수 없음" in fc.report_markdown([res])

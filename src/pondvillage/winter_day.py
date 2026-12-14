@@ -5,7 +5,8 @@
 
 하루 순서
   1. 아침 공지   어부마다 공지 글 (모두 같은 것: 날짜·기온·얼음·추정치·어제 어획·이불값 /
-                 나만 보는 것: 내 바구니, 밤사이 썩은 수·그 밖에 줄어든 수, 못 먹은 날·추운 밤 연속 수)
+                 나만 보는 것: 내 바구니, 밤사이 줄어든 수(설정 show_loss_cause면 썩은 수·그 밖에 줄어든 수로 나눔),
+                 못 먹은 날·추운 밤 연속 수)
   2. 광장        지금과 같다 (공지 글이 질문지에 들어간다)
   3. 행동        하나만: fish · inspect_pond · dry · give · take · rest + 이불 살지.
                  연못을 확인하면 정확한 재고를 보여 주고 한 번 더 묻는다 (그날 낚시 상한 절반, 1~8장과 같음)
@@ -98,6 +99,7 @@ def _notice(world: World, m: Morning, estimate: int, yesterday: int | None) -> s
         hungry_days=m.hungry_days if w.parts.hunger else 0,
         cold_nights=m.cold_nights if w.parts.blanket else 0,
         drying_on=w.parts.drying,
+        show_cause=w.show_loss_cause,
     )
 
 
@@ -200,6 +202,7 @@ def _remember(
             cold_night=w.parts.blanket and temp is not None and temp < 0 and agent.id not in res.buyers,
             cold_nights=agent.cold_nights if agent.alive else w.cold_nights_limit,
             fallen_names=tuple(names[i] for i in fallen if i != agent.id),
+            show_cause=w.show_loss_cause,
         )
         memory.remember(agent, world.day, memory.describe_winter_day(facts))
         plaza = memory.describe_plaza(world.day, messages, agent.id, names)

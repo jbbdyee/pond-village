@@ -148,6 +148,9 @@ class WinterConfig:
     cold_nights_limit: int = 3  # 이불 없는 영하 밤이 이만큼 이어지면 쓰러짐 (사용자 결정, SPEC 9장)
     eat_per_day: int = 1  # 저녁마다 먹는 수
     parts: WinterParts = field(default_factory=WinterParts)
+    # 아침 공지·기억 줄에서 밤사이 줄어든 생선의 원인(썩음 / 그 밖에)을 나눠 보여 줄지 (SPEC 9장 빈칸 18).
+    # False(기본)면 "밤사이 줄어든 생선 N마리" 한 줄로 합친다. True면 2026-12-13 연습 판과 같은 공지.
+    show_loss_cause: bool = False
 
     @classmethod
     def from_dict(cls, raw: dict) -> WinterConfig:
@@ -283,6 +286,7 @@ class Agent:
     death_day: int | None = None
     rotted_last_night: int = 0  # 아침 공지용: 밤사이 썩어 버린 수
     lost_last_night: int = 0  # 아침 공지용: 그 밖에 줄어든 수 (누가 가져갔는지는 모른다)
+    # 공지에 원인을 나눠 보여 주는지는 설정 `winter.show_loss_cause` (기본은 둘을 합친 수만)
 
     @property
     def raw_total(self) -> int:
