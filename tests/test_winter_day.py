@@ -116,7 +116,8 @@ def test_winter_rules_list_numbers_and_not_the_secrets():
     text = winter_rules_text(load_config(WINTER_YAML))
     for part in ("돈이 없고", "3일이 지난 밤에 썩어", "하루 최대 5마리 말린다", "영하인 날이 2일 이어지면 연못이 언다",
                  "영상인 날이 2일 이어지면 녹는다", "이불 없이 추운 밤이 3일", "먹지 못한 날이 3일",
-                 "상대는 아침에 줄어든 수만 본다", "빌려줌(loan)", "이불을 살지"):
+                 "상대는 아침에 줄어든 수만 본다", "빌려줌(loan)", "이불을 살지",
+                 "오늘 기온이 0℃ 아래면 오늘 밤은 영하다"):  # 빈칸 19 (2026-12-15)
         assert part in text, part
     for secret in ("겨울", "예보", "30일", "4명"):  # 겨울이 온다는 말·예보·전체 일수·이불값 공식은 알리지 않는다
         assert secret not in text, secret
