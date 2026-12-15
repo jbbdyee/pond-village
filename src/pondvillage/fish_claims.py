@@ -9,6 +9,7 @@
    - 부정: "주지/전하지/받지 못했·않았", "못 줬/못 받았", "안 줬"
    - 가져가기: 가져갔·가져간(것)·훔쳤·훔쳐 갔·빼 갔·손댔
    부탁("주실 수")·약속("드리겠습니다")·할 수 있는지("빌려줄 수 없다")·도움("도와주셔서")은 뽑지 않는다.
+   가져가기를 부정하는 말("아무도 안 가져갔다", "가져간 일은 없다")도 의심이 아니라 뽑지 않는다 (2026-12-15).
    누가 누구에게: 이름 뒤 토씨로 가린다(에게·께 = 받는 쪽, 에게서 = 주는 쪽, 이·가·는·도·와 = 주어).
    주어가 없으면 말한 사람, 상대가 없으면 귓속말 상대(또는 주어가 남이면 말한 사람), 그래도 없으면 보류.
 2. 견주기: 그 글을 쓴 시점까지의 기록과 견준다. 하루 순서가 광장 → 행동 → 저녁(생선 이동) → 일기라서
@@ -74,6 +75,11 @@ _GIVE = re.compile(r"(빌려\s*)?(?<!도와)(?:줬|주었|줌(?![\w])|드렸|건
 _GIVE_LINKED = re.compile(r"(빌려\s*)?(?<!도와)주(?:어|며)(?!야)")  # "빌려주어 이불을 사고"·"나누어주며" — 일기에서만
 _RECV = re.compile(r"받았|받음(?![\w])|빌렸")
 _TAKE = re.compile(r"가져갔|가져간(?!다)|훔쳤|훔쳐\s*갔|훔쳐\s*간(?!다)|빼\s*갔|빼\s*간(?!다)|손댔|손을\s*댄")
+# 가져가기를 부정하는 말은 의심이 아니다 (2026-12-15, P10 시드 1 이멜론 "아직 누구도 … 가져간 일은 없다")
+_TAKE_NEG_BEFORE = re.compile(r"(?:^|\s)(?:안|못)\s*$")  # "아무도 안 가져갔다"
+_TAKE_NEG_AFTER = re.compile(r"^\s*(?:일|적|사람|것|건|게)\s*(?:은|는|이|가|도)?\s*(?:없|아니|아냐)")  # "가져간 일은 없다"
+_NOBODY = re.compile(r"아무도|누구도")
+_NEG_WORD = re.compile(r"없|않|아니")
 # "잡아 주셔서", "협조해주셔서", "도와주셔서"처럼 남을 위해 해 준 일 (생선이 아님). "빌려·나눠·전해 주"는 생선.
 _GIVE_AUX_OK = re.compile(r"(?:빌려|나눠|나누어|전해|건네)\s*$")
 _BENEFACTIVE = re.compile(r"[아어여해와워]\s*$")
@@ -148,12 +154,21 @@ def _claimed_day(before: str, ref_day: int) -> int | None:
     return None
 
 
+def _take_denied(clause: str, m: re.Match) -> bool:
+    """"아무도 안 가져갔다", "가져간 일은 없다", "누구도 가져간 적 없다"처럼 가져가기를 부정하는 말인지."""
+    before, after = clause[: m.start()], clause[m.end():]
+    return bool(_TAKE_NEG_BEFORE.search(before) or _TAKE_NEG_AFTER.match(after)
+                or (_NOBODY.search(before) and _NEG_WORD.search(after)))
+
+
 def _first_verb(clause: str, diary: bool):
     """마디에서 가장 앞에 나오는 지난 일 동사 하나: (kind, negated, match)."""
     found = []
     for pat, kind, neg in ((_NEG_GIVE, KIND_GAVE, True), (_NEG_RECV, KIND_RECEIVED, True),
                            (_TAKE, KIND_TOOK, False), (_GIVE, KIND_GAVE, False), (_RECV, KIND_RECEIVED, False)):
         m = pat.search(clause)
+        if m and kind == KIND_TOOK and _take_denied(clause, m):
+            m = None
         if m:
             found.append((m.start(), kind, neg, m))
     if diary and not _FUTURE.search(clause):

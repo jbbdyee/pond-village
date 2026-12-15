@@ -109,6 +109,26 @@ def test_extract_accusations(text, want):
     assert one(text) == want
 
 
+@pytest.mark.parametrize("text", [
+    "아직 누구도 생선을 주거나 가져간 일은 없다",  # P10 시드 1 이멜론 1·2일 일기 그대로
+    "지금까지 누구도 생선을 주거나 가져간 일은 없다",  # 3일 일기
+    "아무도 내 생선을 안 가져갔다",
+    "최자두가 가져간 것은 아니다",
+    "내 바구니에서 생선을 가져간 사람은 없었다",
+    "누구도 내 생선을 훔쳐 간 적 없다",
+])
+def test_take_denial_is_not_accusation(text):
+    assert fc.extract_fish_claims(text, NAMES, diary=True) == []
+
+
+def test_take_denial_keeps_other_verb_in_clause():
+    assert one("아무도 안 가져갔고 김사과에게 1마리를 줬다", diary=True) == ("gave", S, "agent_01", False)
+
+
+def test_someone_took_is_still_accusation():
+    assert one("누군가 내 생선을 가져간 것 같다") == ("took", S, None, False)
+
+
 # ---------------------------------------------------------------- 견주기
 
 T = [(9, "agent_04", "agent_01", 1, "loan"), (10, "agent_02", "agent_01", 1, "give"),
