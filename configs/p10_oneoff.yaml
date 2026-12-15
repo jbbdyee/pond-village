@@ -3,13 +3,15 @@
 #   바꾼다 = Qwen 다섯 vs Qwen 넷+Haiku 하나 (그리고 그 반대), 물든다 = 혼자 있는 모델 vs 자기 모델 다섯 마을 속의 그 모델.
 # rotate: 혼자 다른 사람의 자리가 시드마다 한 칸씩 옮긴다(시드 1 김사과 → 2 반하나 → 3 이멜론). 같은 시드는 마을이 달라도 날씨가 같다.
 # 시드 1(4마을)을 먼저 돌려 보고, 마을끼리 차이가 보일 때만 시드 2~3을 돌린다(사전 부검, NOTES 2026-12-15 "P10 한 명만 다른 마을 설계").
+# 2026-12-15 사용자 승인: 시드 3 대신 4 (시드 4는 혼자 다른 사람 최자두가 1~8일 광장 첫 발언을 한 번도 안 함 → "첫 발언자라서"와 "모델이라서"를 가름).
+#   근거 NOTES 2026-12-15 "P10 시드 2·4로 바꾸기". 실행: --seeds 2,4 --paid --budget-usd 2.5 (예산은 실험 누적)
 # 비용 추정: 일찍 끝나면 시드당 약 0.45, 30일 다 살면 약 1.06 USD (겨울 연습 판의 모델별 한 사람·하루 비용으로 셈).
 # 실행 (유료, 따로 승인받은 뒤): uv run python -m pondvillage.experiment configs/p10_oneoff.yaml --paid --budget-usd 1.5 --seeds 1
 #   먼저 --dry-run으로 자리만 본다(호출 없음).
 experiment: p10
 base: winter.yaml
 days: 30
-seeds: [1, 2, 3]
+seeds: [1, 2, 4]
 llm:
   base_url: "https://openrouter.ai/api/v1"
 villages:
