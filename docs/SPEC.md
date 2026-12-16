@@ -132,11 +132,11 @@ LLM은 반드시 아래 JSON 하나로 답한다.
 - 판정은 기록만 한다. 어부의 말·기억을 고치지 않고, 규칙 엔진에도 영향을 주지 않는다.
 
 ### 생선 말 판정 (넓힌 세계, 2026-12-14 사용자 승인)
-- 판정 대상: 겨울 마을의 광장 말·광장 말 이유·행동 이유·일기 요약(`actions`)에 든 **지난 생선 이동** 말. "X에게 줬다/빌려줬다/갚았다", "X에게서 받았다", 부정("아직 못 줬다/전달받지 못했다"), 의심("X가 가져갔다/훔쳤다", "누군가 가져갔다"). 부탁·약속·할 수 있는지·남을 위해 해 준 일("잡아 주셔서")은 뽑지 않는다. 가져가기를 부정하는 말("아무도 안 가져갔다", "누구도 가져간 일은 없다")도 의심이 아니므로 뽑지 않는다(2026-12-15 사용자 승인). 코드만 쓴다(`fish_claims.py`, LLM 없음).
+- 판정 대상: 겨울 마을의 광장 말·광장 말 이유·행동 이유·일기 요약(`actions`)에 든 **지난 생선 이동** 말. "X에게 줬다/빌려줬다/갚았다", "X에게서 받았다", 부정("아직 못 줬다/전달받지 못했다"), 의심("X가 가져갔다/훔쳤다", "누군가 가져갔다"). 부탁·약속·할 수 있는지·남을 위해 해 준 일("잡아 주셔서")은 뽑지 않는다. 가져가기를 부정하는 말("아무도 안 가져갔다", "누구도 가져간 일은 없다")도 의심이 아니므로 뽑지 않는다(2026-12-15 사용자 승인). 행동 이름 표시("줌(give)", "'빌려줌'")와 정보를 알려 준 일("재고를 알려주었다")도 생선 이동이 아니므로 뽑지 않는다(2026-12-16 사용자 승인). 코드만 쓴다(`fish_claims.py`, LLM 없음).
 - 사람: 이름 뒤 토씨로 가린다(에게·께 = 받는 쪽, 에게서 = 주는 쪽, 이·가·는·도·와 = 주어). 주어가 없으면 말한 사람, 상대가 없으면 귓속말 상대(주어가 남이면 말한 사람). 그래도 모르면 판정 보류.
 - 견주는 기록(`transfers`): 그 글을 쓴 때 이미 일어난 것만. 광장 말·행동 이유는 **전날 밤까지**, 일기는 **그날 저녁까지**(하루 순서가 광장 → 행동 → 저녁 → 일기라서). "어제", "N일째"가 있으면 그날만, 그날이 아직 오지 않았으면 보류.
 - 긍정은 그때까지 한 번이라도 있었으면 맞음. **날짜 없는 부정은 볼 수 있는 마지막 2일** 안에 있었으면 틀림. 날짜와 마릿수가 함께 있으면 마릿수도 견준다. 줌·빌려줌·갚음 표시가 달라도 틀림으로 세지 않는다(실제 표시는 적어 둔다).
-- 의심: 이름을 댄 사람이 그 사람의 생선을 가져간 기록이 없으면 틀림(억울한 의심, ⑧). 다른 사람이 가져갔으면 그 사람을 적는다. 이름 없는 "누군가 가져갔다"는 아무나 가져갔으면 맞음.
+- 의심: 이름을 댄 사람이 그 사람의 생선을 가져간 기록이 없으면 틀림(억울한 의심, ⑧). 다른 사람이 가져갔으면 그 사람을 적는다. 이름 없는 "누군가 가져갔다"는 아무나 가져갔으면 맞음. 잃은 사람을 말하지 않은 의심에서 그 문장(없으면 바로 앞 문장)에 연못·추정치·재고가 있고 바구니·내 생선이 없으면, 대상을 연못으로 보고 "연못 의심"으로 적는다. 판정은 보류하고 ⑧에 세지 않는다(2026-12-16 사용자 승인).
 - 출처: 그 글을 쓴 질문지에서 같은 말(같은 두 사람·방향·긍정/부정)을 찾는다. `memory`(내 요약·코드가 적은 기억·내가 한 말) → `heard`(남에게 들은 말) → `improvised`. 따로 `had_record`: 질문지에 코드가 적은 바른 사실 줄이 있었는지.
 - 판정은 기록만 한다(1~8장 틀린 말 판정과 같음).
 - 보고서에 의심(⑧)을 읽는 숫자 세 가지를 함께 적는다(2026-12-15 사용자 승인): ① **줄어든 아침** — 어부마다 아침 공지에서 밤사이 줄어든 생선을 본 날 수(d일 밤의 썩음·가져가기를 d+1일 아침에 살아서 본 경우만). 의심할 기회의 수라, 의심 말 수를 이것과 함께 읽는다. ② **가려진 도둑질** — 가져가기 수·가져간 생선·그중 `transfers.hidden`, 그리고 전부 가려져 주인이 알 길 없는 가져가기 수. ③ **⑧ 두 갈래** — 틀린 의심 중 그 기간에 잃은 사람의 생선을 다른 사람이 가져간 기록이 있으면 ⑧-가(진짜 범인이 따로 있음), 아무도 안 가져갔으면 ⑧-나(아무도 넣지 않은 거짓). 판정 규칙은 그대로다.
@@ -168,7 +168,7 @@ rumor:
 | `claims` | run_id, day, message_id, agent_id, kind, claimed, actual, is_false, source, judged_by (말 속 숫자 주장 하나마다 한 줄. `kind`: 어제 개인 어획 / 어제 마을 어획 / 연못 재고 등, `source`: `memory`·`heard`·`notice`·`improvised`, `judged_by`: `code`·`llm`. 2026-11-17 추가, P8.5부터. `heard`·`notice`는 2026-11-18 추가) |
 | `llm_calls` | run_id, day, agent_id, phase, model, prompt_tokens, completion_tokens, latency_ms, cost_usd, prompt, response, parse_error (호출 한 번마다 한 줄. 해석에 실패해 다시 물은 호출도 따로 남는다. 2026-11-15 prompt·response·parse_error 추가) |
 | `transfers` | run_id, day, from, to, n, kind (넓힌 세계만, 9장. 생선이 움직인 일 하나마다 한 줄. kind: give·loan·repay(주기) / take(가져가기, from = 잃은 사람) / rot(썩음) / dry(말림, from = to) / buy(이불값, to 없음). 2026-12-12 추가. `hidden`: take에서만, 가져간 것 중 그날 밤 어차피 썩었을 날생선 수(주인에게 티가 안 나는 몫), 다른 kind와 2026-12-15 전 기록은 NULL. 2026-12-15 추가) |
-| `fish_claims` | run_id, day, agent_id, said_in, action_rowid, kind, giver, receiver, negated, claimed_n, claimed_day, is_false, actual, had_record, source, clause, judged_by (넓힌 세계만, 6장 "생선 말 판정". 말 속 생선 이동 주장 하나마다 한 줄. `said_in`: say·say_reason·act_reason·diary, `kind`: gave·received·took(took이면 giver = 잃은 사람, receiver = 의심받은 사람), `is_false` NULL = 보류. 2026-12-14 추가) |
+| `fish_claims` | run_id, day, agent_id, said_in, action_rowid, kind, giver, receiver, negated, claimed_n, claimed_day, is_false, actual, had_record, source, clause, judged_by (넓힌 세계만, 6장 "생선 말 판정". 말 속 생선 이동 주장 하나마다 한 줄. `said_in`: say·say_reason·act_reason·diary, `kind`: gave·received·took(took이면 giver = 잃은 사람(연못 의심이면 `@pond`, 2026-12-16), receiver = 의심받은 사람), `is_false` NULL = 보류. 2026-12-14 추가) |
 
 넓힌 세계 기록 파일에만 더하는 칸(2026-12-12): `days`에 temperature·frozen·blanket_price, `agent_days`에 raw_fish·dried_fish·raw_lots_json(잡은 날별 날생선)·hungry_days·cold_nights·blanket(오늘 이불을 샀는지)·death_cause(starve·cold). 바구니·몸 칸은 그날 밤이 지난 뒤 값(= 다음 날 아침 바구니)이다. 넓힌 세계는 돈이 없어 `money`를 비운다(NULL). 행동은 `actions`의 phase `act`·`act_after_inspect`. 예전 마을 기록 파일의 모양은 그대로다.
 

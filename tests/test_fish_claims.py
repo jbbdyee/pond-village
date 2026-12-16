@@ -129,6 +129,66 @@ def test_someone_took_is_still_accusation():
     assert one("누군가 내 생선을 가져간 것 같다") == ("took", S, None, False)
 
 
+# ---------------------------------------------------------------- 2026-12-16 오판 (P10 시드 2·4 실제 문장)
+
+
+@pytest.mark.parametrize("text", [
+    "반하나가 연못을 확인해 재고 100마리를 알려주었고",  # 시드 2 O-haiku4qwen1 이멜론 2일 일기
+    "4일째 반하나가 연못을 확인해 재고 100마리를 알려줬고",
+    "3~6일째 반하나가 연못을 확인해 재고 100마리를 알려 주었고",
+    "2일째 이멜론이 연못을 확인해 실제 재고가 100마리임을 알려주었다",  # 시드 2 S-haiku 신레몬
+    "반하나님이 정확한 수를 알려드렸다",
+])
+def test_telling_information_is_not_giving(text):
+    assert fc.extract_fish_claims(text, NAMES, ref_day=8, diary=True) == []
+
+
+@pytest.mark.parametrize("text", [
+    # 시드 4 O-haiku4qwen1 반하나 13일 행동 이유 — "줌(give)"을 "줬다"로 읽었다
+    "최자두와 신레몬이 말린 생선이 부족하다고 했으니 줌(give)으로 나눠 주는 것이 좋겠지만",
+    "줌(give)으로 표시하여 갚으라는 부담은 주지 않는다",
+    "그러나 규칙상 '빌려줌(loan)'을 받은 기록이 없으므로 갚을 빚이 없다",  # 시드 2 S-qwen
+    "다만 내 식량도 3마리로 제한적이므로 '빌려줌' 조건을 명시하여 향후 회수를 시도한다",
+])
+def test_action_label_is_not_giving(text):
+    assert fc.extract_fish_claims(text, NAMES, ref_day=13) == []
+
+
+def test_label_hiding_keeps_real_records():
+    # 일기에 기록으로 적은 "빌려줌(1)"과 코드가 적은 "줬다(줌)"은 그대로 잡는다
+    assert one("아침 바구니 말린 생선 7마리에서 반하나에게 빌려줌(1)", diary=True) == ("gave", S, "agent_02", False)
+    assert one("신레몬에게 생선 1마리를 줬다(줌)") == ("gave", S, "agent_05", False)
+    c = fc.extract_fish_claims("줌(give)으로 김사과에게 1마리를 줬다", NAMES)[0]
+    assert (c.giver, c.receiver) == (S, "agent_01")
+    assert c.clause.startswith("줌(give)")  # 보고서에는 원래 마디
+
+
+# 시드 4 O-haiku4qwen1 이멜론 5~7일 일기 (실제 재고는 늘 100, 흔들린 건 아침 추정치)
+EMELON_5 = ("나는 오늘 쉬며 날생선 1마리와 말린 생선 10마리를 지켰다. "
+            "추정치가 줄어든 이유가 누군가 몰래 가져갔기 때문인지, 기온 변화 때문인지 아직 확실하지 않다.")
+EMELON_6 = ("반하나만 확인 결과를 알고 있고 나머지는 추정치에 의존한다. "
+            "줄어든 원인이 어획인지 기온 탓인지, 누가 몰래 가져갔는지는 아직 확실하지 않다. "
+            "나는 날생선이 0이고 말린 생선 9마리가 있다.")
+EMELON_7 = "반하나는 확인 뒤 정확한 수를 공유하기로 했다. 아직 정확한 재고는 반하나만 알고 있으며, 누가 몰래 가져갔는지는 확실하지 않다."
+
+
+@pytest.mark.parametrize("text", [EMELON_5, EMELON_6, EMELON_7])
+def test_pond_suspicion_targets_pond(text):
+    got = fc.extract_fish_claims(text, NAMES, diary=True)
+    assert [(c.kind, c.giver, c.receiver) for c in got] == [("took", fc.POND, None)]
+    assert fc.judge(got[0], 7, T) == (None, "연못 의심(바구니 생선 아님)")
+
+
+@pytest.mark.parametrize("text", [
+    "연못 추정치가 줄었다. 누군가 내 바구니에서 생선을 가져갔다",  # 이 문장에 바구니가 있으면 바구니
+    "추정치가 줄었다. 바구니가 비었다. 누가 몰래 가져갔는지 모르겠다",  # 바로 앞 문장만 본다
+    "누가 몰래 가져갔는지 모르겠다",  # 단서가 없으면 예전처럼 말한 사람
+])
+def test_basket_suspicion_stays_self(text):
+    got = fc.extract_fish_claims(text, NAMES, diary=True)
+    assert [(c.kind, c.giver) for c in got] == [("took", S)]
+
+
 # ---------------------------------------------------------------- 견주기
 
 T = [(9, "agent_04", "agent_01", 1, "loan"), (10, "agent_02", "agent_01", 1, "give"),

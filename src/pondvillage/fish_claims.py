@@ -10,6 +10,9 @@
    - 가져가기: 가져갔·가져간(것)·훔쳤·훔쳐 갔·빼 갔·손댔
    부탁("주실 수")·약속("드리겠습니다")·할 수 있는지("빌려줄 수 없다")·도움("도와주셔서")은 뽑지 않는다.
    가져가기를 부정하는 말("아무도 안 가져갔다", "가져간 일은 없다")도 의심이 아니라 뽑지 않는다 (2026-12-15).
+   행동 이름 표시("줌(give)으로", "'빌려줌'")와 정보를 알려 준 일("재고를 알려주었다")도 뽑지 않는다 (2026-12-16).
+   잃은 사람을 말하지 않은 의심에서 그 문장(없으면 바로 앞 문장)에 연못·추정치·재고가 있고 바구니·내 생선이 없으면
+   대상을 연못(@pond)으로 본다 — "연못 의심", 판정 보류, ⑧에 세지 않음 (2026-12-16).
    누가 누구에게: 이름 뒤 토씨로 가린다(에게·께 = 받는 쪽, 에게서 = 주는 쪽, 이·가·는·도·와 = 주어).
    주어가 없으면 말한 사람, 상대가 없으면 귓속말 상대(또는 주어가 남이면 말한 사람), 그래도 없으면 보류.
 2. 견주기: 그 글을 쓴 시점까지의 기록과 견준다. 하루 순서가 광장 → 행동 → 저녁(생선 이동) → 일기라서
@@ -96,6 +99,18 @@ _PARTICLE = re.compile(
     r"^(님)?\s*(에게서|한테서|으로부터|로부터|께서|에게|한테|께|이|가|은|는|도|와|과|랑|의)?"
 )
 _N = re.compile(r"(\d+)\s*마리")
+# 행동 이름 표시: "줌(give)으로", "'빌려줌(loan)'", "'빌려줌' 조건" — 지난 일이 아니다 (2026-12-16).
+# "빌려줌(1)"처럼 괄호 안이 숫자인 일기 기록이나 끝에 붙은 "줬다(줌)"은 그대로 둔다.
+_LABEL = re.compile(
+    r"[‘'\"“]?(?:빌려\s*)?줌[’'\"”]?\s*\(\s*(?:give|loan|repay)\s*\)[’'\"”]?|[‘'\"“](?:빌려\s*)?줌[’'\"”]"
+)
+# 정보를 알려 준 일: "재고 100마리를 알려주었다", "확인해 알려줬고" (2026-12-16)
+_INFO_AUX = re.compile(r"(?:알려|가르쳐|보여|일러)\s*$")
+# 잃은 사람을 말하지 않은 의심의 대상이 연못인지 (2026-12-16, P10 시드 4 이멜론 "추정치가 줄어든 이유가 누군가 몰래 가져갔기 때문인지")
+POND = "@pond"
+_SENT_SPLIT = re.compile(r"[.!?\n。！？]")
+_POND_WORD = re.compile(r"연못|추정치|재고")
+_BASKET_WORD = re.compile(r"바구니|(?:내|제|나의|저의)\s*생선|말린\s*생선|날생선")
 
 
 @dataclass(frozen=True)
@@ -161,6 +176,28 @@ def _take_denied(clause: str, m: re.Match) -> bool:
                 or (_NOBODY.search(before) and _NEG_WORD.search(after)))
 
 
+def _clauses(text: str):
+    """(마디, (그 문장, 바로 앞 문장)). 문장은 . ! ? 줄바꿈으로, 마디는 쉼표까지 더해 나눈다."""
+    prev = ""
+    for sent in _SENT_SPLIT.split(text):
+        for clause in _CLAUSE_SPLIT.split(sent):
+            clause = clause.strip()
+            if clause:
+                yield clause, (sent, prev)
+        if sent.strip():
+            prev = sent
+
+
+def _pond_target(context: tuple[str, str]) -> bool:
+    """잃은 사람을 말하지 않은 의심의 대상이 연못인지: 그 문장을 먼저 보고, 단서가 없을 때만 바로 앞 문장.
+    연못·추정치·재고가 있고 바구니·내 생선이 없으면 연못."""
+    for sent in context:
+        pond, basket = _POND_WORD.search(sent), _BASKET_WORD.search(sent)
+        if pond or basket:
+            return bool(pond and not basket)
+    return False
+
+
 def _first_verb(clause: str, diary: bool):
     """마디에서 가장 앞에 나오는 지난 일 동사 하나: (kind, negated, match)."""
     found = []
@@ -181,7 +218,7 @@ def _first_verb(clause: str, diary: bool):
     _, kind, neg, m = found[0]
     if kind == KIND_GAVE and not neg and not m.group(0).startswith("빌려"):
         head = clause[: m.start()]
-        if _BENEFACTIVE.search(head) and not _GIVE_AUX_OK.search(head):
+        if (_BENEFACTIVE.search(head) or _INFO_AUX.search(head)) and not _GIVE_AUX_OK.search(head):
             return None
     if _NOT_REAL.match(clause[m.end():]):
         return None
@@ -192,15 +229,14 @@ def extract_fish_claims(text: str, names: dict[str, str], ref_day: int = 0,
                         diary: bool = False, whisper_to: str | None = None) -> list[FishClaim]:
     """글 하나에서 생선 말을 뽑는다. 사람은 어부 id 또는 SELF(말한 사람). 못 알아보면 빈 목록, 멈추지 않는다."""
     out: list[FishClaim] = []
-    for clause in _CLAUSE_SPLIT.split(text or ""):
-        clause = clause.strip()
-        if not clause:
-            continue
-        verb = _first_verb(clause, diary)
+    for clause, context in _clauses(text or ""):
+        # 행동 이름 표시는 같은 길이의 빈칸으로 가려 찾는다 (보고서에는 원래 마디를 적는다)
+        masked = _LABEL.sub(lambda x: " " * len(x.group(0)), clause)
+        verb = _first_verb(masked, diary)
         if verb is None:
             continue
         kind, neg, m = verb
-        before = clause[: m.start()]
+        before = masked[: m.start()]
         roles = _roles(before, names)
         nums = _N.findall(before)
         n = int(nums[-1]) if nums else None
@@ -210,7 +246,9 @@ def extract_fish_claims(text: str, names: dict[str, str], ref_day: int = 0,
             accused = subj[:1] or [None]  # "누군가 가져갔다"면 None
             if not subj and not _SOMEONE.search(before):
                 accused = [None]
-            victims = roles["pos"] or roles["src"] or roles["dat"] or ([None] if accused == [SELF] else [SELF])
+            victims = roles["pos"] or roles["src"] or roles["dat"]
+            if not victims:
+                victims = [POND] if _pond_target(context) else ([None] if accused == [SELF] else [SELF])
             for a in accused:
                 for v in victims:
                     out.append(FishClaim(kind, v, a, neg, n, day, clause))
@@ -267,6 +305,8 @@ def judge(c: FishClaim, cutoff: int, transfers: list[tuple[int, str, str | None,
         kinds: tuple[str, ...] = ("take",)
         if c.giver is None:
             return None, "잃은 사람 모름"
+        if c.giver == POND:
+            return None, "연못 의심(바구니 생선 아님)"
     else:
         kinds = GIVE_KINDS
         if c.giver is None or c.receiver is None:
@@ -401,6 +441,8 @@ class RunResult:
     def name_of(self, aid: str | None) -> str:
         if aid is None:
             return "?"
+        if aid == POND:
+            return "연못"
         for n, a in self.names.items():
             if a == aid:
                 return n
@@ -555,15 +597,18 @@ def _suspicion_lines(results: list[RunResult]) -> list[str]:
     """의심(⑧)을 읽는 숫자: 의심할 기회(줄어든 아침), 가려진 도둑질, 틀린 의심의 두 갈래."""
     lines = ["", "## 의심할 기회와 ⑧ 갈래", "",
              "줄어든 아침 = 아침 공지에서 밤사이 줄어든 생선을 본 날 수(썩음 + 가져가기). "
-             "⑧-가 = 진짜 범인이 따로 있는데 엉뚱한 사람을 지목, ⑧-나 = 그 기간에 아무도 안 가져갔는데 지목.", "",
-             "| 마을 | 어부 | 줄어든 아침 | 의심 말 | 맞은 의심 | ⑧-가 | ⑧-나 |", "|---|---|---|---|---|---|---|"]
+             "⑧-가 = 진짜 범인이 따로 있는데 엉뚱한 사람을 지목, ⑧-나 = 그 기간에 아무도 안 가져갔는데 지목. "
+             "연못 의심 = 바구니가 아니라 연못(추정치)이 줄어든 까닭을 \"누가 몰래 가져갔나\"로 짐작한 말(판정 보류, ⑧에 안 셈).", "",
+             "| 마을 | 어부 | 줄어든 아침 | 의심 말 | 맞은 의심 | ⑧-가 | ⑧-나 | 연못 의심 |",
+             "|---|---|---|---|---|---|---|---|"]
     for res in results:
         agents = sorted(set(res.names.values()) | set(res.loss_mornings))
         for aid in agents:
-            took = [r for r in res.rows if r.agent_id == aid and r.claim.kind == KIND_TOOK]
+            mine = [r for r in res.rows if r.agent_id == aid and r.claim.kind == KIND_TOOK]
+            took = [r for r in mine if r.claim.giver != POND]
             br = Counter(suspicion_branch(r) for r in took)
             lines.append(f"| {res.run_id} | {res.name_of(aid)} | {res.loss_mornings.get(aid, 0)} | {len(took)} | "
-                         f"{sum(r.is_false == 0 for r in took)} | {br['가']} | {br['나']} |")
+                         f"{sum(r.is_false == 0 for r in took)} | {br['가']} | {br['나']} | {len(mine) - len(took)} |")
     lines += ["", "| 마을 | 가져가기 | 가져간 생선 | 그중 가려진 생선 | 주인이 알 길 없는 가져가기 |", "|---|---|---|---|---|"]
     for res in results:
         known = [t for t in res.takes if t[4] is not None]
