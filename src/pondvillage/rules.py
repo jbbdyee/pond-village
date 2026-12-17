@@ -1,7 +1,7 @@
 """규칙 엔진: 어획 배분, 재생, 정산, 사망 판정 (LLM 없음).
 
 LLM을 쓰지 않는다. 같은 입력이면 언제나 같은 결과가 나온다.
-(무작위는 넓힌 세계의 날씨 하나뿐이고, 밖에서 받은 시드 고정 `random.Random`만 쓴다.)
+(무작위는 넓힌 세계의 날씨와 밤사이 사라짐뿐이고, 밖에서 받은 시드 고정 `random.Random`만 쓴다.)
 - 계산만 하는 함수(`allocate_catch`)는 입력을 고치지 않고 답만 돌려준다.
 - 정산 함수(`settle_money`, `check_bankruptcy`, `remove_catch`, `check_collapse`, `regenerate`)는 `World`의 어부·연못 상태를 직접 고친다.
 """
@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from pondvillage.actions import W_DRY, W_FISH, W_GIVE, W_TAKE, WinterAction
-from pondvillage.world import Agent, PriceConfig, TemperatureConfig, WinterConfig, World
+from pondvillage.world import Agent, PriceConfig, TemperatureConfig, VanishConfig, WinterConfig, World
 
 
 def allocate_catch(requests: dict[str, int], stock: int) -> dict[str, int]:
@@ -128,15 +128,15 @@ def regenerate(world: World) -> None:
 # 하루 순서 (SPEC 9장 "하루"):
 #   아침  start_winter_day: 오늘 기온 → 얼음 판정
 #   저녁  어획 배분 → 말리기 → 주기 → 이불 사기 → 먹기 → 배고픔 판정
-#   밤    가져가기 → 추위 판정 → 썩음 → 연못 붕괴 판정 → 재생 → 내일 이불값
+#   밤    가져가기 → 추위 판정 → 썩음 → 사라짐(켠 마을만) → 연못 붕괴 판정 → 재생 → 내일 이불값
 
 
 @dataclass(frozen=True)
 class Transfer:
     """생선이 움직인 기록 하나. SPEC 9장 로그 `transfers`.
 
-    kind: give·loan·repay(주기) / take(가져가기) / rot(썩음) / dry(말리기) / buy(이불값).
-    rot·buy는 받는 사람이 없고(dst=None), dry는 자기 자신이다.
+    kind: give·loan·repay(주기) / take(가져가기) / rot(썩음) / vanish(밤사이 사라짐, 빈칸 20) / dry(말리기) / buy(이불값).
+    rot·vanish·buy는 받는 사람이 없고(dst=None), dry는 자기 자신이다.
     hidden: take에서만 쓴다. 가져간 것 중 그날 밤 어차피 썩었을 날생선 수. 주인이 아침에 보는
     "밤사이 줄어든 수"는 이만큼 도둑이 없었을 때와 같다(hidden == n이면 그 가져가기는 주인이 알 길이 없다).
     판정에는 쓰지 않는 기록용 숫자다 (SPEC 9장 빈칸 18).
@@ -184,10 +184,42 @@ def make_temperatures(t: TemperatureConfig, days: int, rng: random.Random) -> li
     return [round(base_temperature(t, d, days)) + rng.randint(-t.jitter, t.jitter) for d in range(1, days + 1)]
 
 
-def setup_winter(world: World, rng: random.Random) -> None:
-    """1일째 아침의 넓힌 세계를 차린다: 날씨 30일치, 이불 시작값, 처음 바구니(1일째 날생선), 1일째 얼음 판정."""
+def vanish_rng(seed: int) -> random.Random:
+    """밤사이 사라짐 전용 주사위 (SPEC 9장 빈칸 20). 날씨 주사위와 따로라, 꺼 두면 예전 결과가 그대로다."""
+    return random.Random(f"vanish:{seed}")
+
+
+def make_vanish_plan(v: VanishConfig, agent_ids: list[str], days: int, rng: random.Random) -> list[dict[str, int]]:
+    """1일째부터 days일째까지, 날마다 어부 id -> 그날 밤 사라질 수 (0이면 칸 없음).
+
+    행동과 상관없이 날마다·어부마다(설정 파일 순서) 주사위를 두 번씩 굴린다(일어나나, 몇 마리).
+    그래서 시드가 같으면 어느 마을이든 같은 날 같은 자리에서 일어나고, 쓰러진 자리는 굴리고 버린다.
+    """
+    plan: list[dict[str, int]] = []
+    for _ in range(days):
+        today: dict[str, int] = {}
+        for agent_id in agent_ids:
+            hit = rng.random() < v.chance
+            k = rng.randint(1, v.max)
+            if hit:
+                today[agent_id] = k
+        plan.append(today)
+    return plan
+
+
+def setup_winter(world: World, rng: random.Random, vanish: random.Random | None = None) -> None:
+    """1일째 아침의 넓힌 세계를 차린다: 날씨 30일치, 이불 시작값, 처음 바구니(1일째 날생선), 1일째 얼음 판정.
+
+    vanish: 밤사이 사라짐을 켠 설정이면 꼭 넘겨야 하는 사라짐 전용 주사위(`vanish_rng(seed)`).
+    """
     w = _winter(world)
     world.temperatures = make_temperatures(w.temperature, world.config.days, rng) if w.parts.weather else []
+    if w.vanish.on:
+        if vanish is None:
+            raise ValueError("밤사이 사라짐이 켜져 있는데 사라짐 주사위가 없습니다 (rules.vanish_rng(seed)를 넘기세요)")
+        world.vanish_plan = make_vanish_plan(w.vanish, [a.id for a in world.agents], world.config.days, vanish)
+    else:
+        world.vanish_plan = []
     world.blanket_price = w.price.start
     for agent in world.agents:
         agent.raw_fish = {1: w.start_fish} if w.start_fish > 0 else {}
@@ -406,6 +438,35 @@ def rot_fish(world: World) -> dict[str, int]:
     return rotted
 
 
+def vanish_fish(world: World) -> dict[str, int]:
+    """밤사이 사라짐 (SPEC 9장 빈칸 20): 썩음 다음에, 미리 정한 수만큼 바구니에서 생선이 사라진다.
+
+    가장 최근에 잡은 날생선부터, 그다음 말린 생선. 오래된 것부터 빼면 썩음과 겹쳐 티가 나지 않아서다.
+    주인은 아침에 썩음·가져가기와 합친 "밤사이 줄어든 수"로만 본다. 어부별 사라진 수를 돌려준다.
+    """
+    gone: dict[str, int] = {}
+    if not world.vanish_plan or world.day > len(world.vanish_plan):
+        return gone
+    for agent in world.alive_agents():
+        left = world.vanish_plan[world.day - 1].get(agent.id, 0)
+        k = 0
+        for day in sorted(agent.raw_fish, reverse=True):
+            if left <= 0:
+                break
+            m = min(left, agent.raw_fish[day])
+            agent.raw_fish[day] -= m
+            left -= m
+            k += m
+        agent.raw_fish = {d: n for d, n in agent.raw_fish.items() if n > 0}
+        dried = min(left, agent.dried_fish)
+        agent.dried_fish -= dried
+        k += dried
+        if k:
+            agent.lost_last_night += k
+            gone[agent.id] = k
+    return gone
+
+
 def next_blanket_price(price: PriceConfig, today: int, buyers: int) -> int:
     """내일 이불값: 오늘 산 사람이 rise_at_least명 이상이면 오르고, fall_at_most명 이하면 내린다."""
     if buyers >= price.rise_at_least:
@@ -465,6 +526,8 @@ def run_winter_day(
     res.froze = cold_night(world)
     for agent_id, k in rot_fish(world).items():
         res.transfers.append(Transfer(day, agent_id, None, k, "rot"))
+    for agent_id, k in vanish_fish(world).items():
+        res.transfers.append(Transfer(day, agent_id, None, k, "vanish"))
     res.collapsed = check_collapse(world)
     regenerate(world)
     world.blanket_price = next_blanket_price(w.price, world.blanket_price, len(res.buyers))

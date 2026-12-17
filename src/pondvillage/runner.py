@@ -406,7 +406,7 @@ def _run_days(
     winter = world.config.winter is not None
     if winter:  # 넓힌 세계 (SPEC 9장): 날씨는 시드 전용 주사위로, 1일째 바구니·얼음 차리기
         from pondvillage import winter_day  # winter_day가 runner를 쓰므로 여기서 부른다
-        rules.setup_winter(world, rules.weather_rng(seed))
+        rules.setup_winter(world, rules.weather_rng(seed), rules.vanish_rng(seed))
     while True:
         if winter:
             result = winter_day.run_day(world, agents, estimate_rng, yesterday, talk_rng)

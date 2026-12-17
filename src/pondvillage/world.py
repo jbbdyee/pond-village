@@ -151,6 +151,8 @@ class WinterConfig:
     # 아침 공지·기억 줄에서 밤사이 줄어든 생선의 원인(썩음 / 그 밖에)을 나눠 보여 줄지 (SPEC 9장 빈칸 18).
     # False(기본)면 "밤사이 줄어든 생선 N마리" 한 줄로 합친다. True면 2026-12-13 연습 판과 같은 공지.
     show_loss_cause: bool = False
+    # 밤사이 사라짐 (SPEC 9장 빈칸 20). 기본 chance 0 = 꺼짐 → 예전 겨울 마을과 결과가 같다.
+    vanish: VanishConfig = field(default_factory=lambda: VanishConfig())
 
     @classmethod
     def from_dict(cls, raw: dict) -> WinterConfig:
@@ -158,7 +160,30 @@ class WinterConfig:
         raw["temperature"] = TemperatureConfig(**raw["temperature"])
         raw["price"] = PriceConfig(**raw["price"])
         raw["parts"] = WinterParts(**raw.get("parts", {}))
+        raw["vanish"] = VanishConfig(**(raw.get("vanish") or {}))
         return cls(**raw)
+
+
+@dataclass(frozen=True)
+class VanishConfig:
+    """밤사이 사라짐: 규칙 설명에 없이 바구니 생선이 사라진다. SPEC 9장 빈칸 20 (2026-12-17 사용자 승인 D안).
+
+    날마다·어부마다 확률 `chance`로 일어나고, 1~`max`마리(바구니에 있는 만큼만)가 사라진다.
+    chance 0이면 꺼짐(주사위도 굴리지 않는다).
+    """
+
+    chance: float = 0.0
+    max: int = 1
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.chance <= 1.0:
+            raise ValueError(f"vanish.chance는 0~1이어야 합니다: {self.chance}")
+        if self.max < 1:
+            raise ValueError(f"vanish.max는 1 이상이어야 합니다: {self.max}")
+
+    @property
+    def on(self) -> bool:
+        return self.chance > 0
 
 
 @dataclass(frozen=True)
@@ -312,6 +337,8 @@ class World:
     below_streak: int = 0  # 영하인 날 연속 수
     above_streak: int = 0  # 영상(0℃ 포함)인 날 연속 수
     blanket_price: int = 0  # 오늘 이불값
+    # 날짜별(1일째부터) 어부 id -> 그날 밤 사라질 수 (SPEC 9장 빈칸 20, 시드로 미리 정함). 꺼져 있으면 비어 있다
+    vanish_plan: list[dict[str, int]] = field(default_factory=list)
 
     @property
     def temperature(self) -> int | None:

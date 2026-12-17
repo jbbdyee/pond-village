@@ -397,3 +397,18 @@ def test_old_files_without_hidden_column_still_report(tmp_path):
     res = fc.analyze_run(conn, "o")
     assert res.takes == [(1, "agent_01", "agent_02", 2, None)]
     assert "예전 기록이라 가려진 수 없음" in fc.report_markdown([res])
+
+
+def test_loss_mornings_count_vanish_too(tmp_path):
+    """밤사이 사라짐(SPEC 9장 빈칸 20)도 주인에게는 줄어든 아침이다."""
+    conn, rid = _loss_db(tmp_path)
+    conn.execute('INSERT INTO transfers (run_id, day, "from", "to", n, kind, hidden) VALUES (?, 1, ?, NULL, 1, ?, NULL)',
+                 (rid, "agent_01", "vanish"))
+    assert fc.loss_mornings(conn, rid) == {"agent_02": 2, "agent_01": 1}
+
+
+def test_named_take_suspicion_after_vanish_is_branch_na():
+    """사라짐은 가져가기가 아니라서, 이름을 댄 "가져갔다"는 ⑧-나(아무도 안 가져감)."""
+    tr = [(2, "agent_02", None, 1, "vanish")]
+    is_false, actual = fc.judge(C("took", "agent_02", "agent_03"), 2, tr)
+    assert fc.suspicion_branch(_row("took", is_false, actual)) == "나"

@@ -862,3 +862,96 @@ def test_non_take_transfers_have_no_hidden():
     world = make_winter_world()
     res = run_winter_day(world, {"a1": WinterAction(W_GIVE, n=1, target="a2")})
     assert all(t.hidden == 0 for t in res.transfers)
+
+
+# ---------------------------------------------------------------- 밤사이 사라짐 (SPEC 9장 빈칸 20, 2026-12-17)
+
+from pondvillage.rules import make_vanish_plan, vanish_fish, vanish_rng  # noqa: E402
+from pondvillage.world import VanishConfig  # noqa: E402
+
+
+def make_vanish_world(chance=1.0, vmax=1, **over) -> World:
+    raw = copy.deepcopy(RAW)
+    raw["winter"] = {**copy.deepcopy(WINTER), "vanish": {"chance": chance, "max": vmax}, **over}
+    world = World.from_config(config_from_dict(raw))
+    setup_winter(world, weather_rng(1), vanish_rng(1))
+    return world
+
+
+def test_vanish_is_off_by_default_and_old_winter_results_stay_the_same():
+    world = make_winter_world()
+    assert world.config.winter.vanish == VanishConfig() and not world.config.winter.vanish.on
+    assert world.vanish_plan == []
+    for day in range(1, 31):
+        world.day = day
+        if day > 1:
+            start_winter_day(world)
+        res = run_winter_day(world, {a.id: WinterAction(W_FISH, n=8) for a in world.alive_agents()})
+        assert all(t.kind != "vanish" for t in res.transfers)
+
+
+def test_vanish_on_needs_its_own_dice():
+    raw = copy.deepcopy(RAW)
+    raw["winter"] = {**copy.deepcopy(WINTER), "vanish": {"chance": 0.5, "max": 2}}
+    world = World.from_config(config_from_dict(raw))
+    with pytest.raises(ValueError):
+        setup_winter(world, weather_rng(1))
+
+
+def test_vanish_config_checks_numbers():
+    with pytest.raises(ValueError):
+        VanishConfig(chance=1.5)
+    with pytest.raises(ValueError):
+        VanishConfig(chance=0.2, max=0)
+
+
+def test_vanish_plan_is_fixed_by_seed_and_does_not_touch_weather():
+    on = make_vanish_world(chance=0.3, vmax=3)
+    assert on.temperatures == make_winter_world().temperatures  # 날씨 주사위와 따로
+    again = make_vanish_world(chance=0.3, vmax=3)
+    assert on.vanish_plan == again.vanish_plan and len(on.vanish_plan) == on.config.days
+    ks = [k for day in on.vanish_plan for k in day.values()]
+    assert ks and all(1 <= k <= 3 for k in ks)
+    other = World.from_config(on.config)
+    setup_winter(other, weather_rng(2), vanish_rng(2))
+    assert other.vanish_plan != on.vanish_plan
+
+
+def test_vanish_plan_rolls_every_seat_so_same_seed_same_seats():
+    """일어나나·몇 마리를 늘 두 번씩 굴리므로, 확률이 같으면 자리마다 같은 날 일어난다(마을 구성과 상관없이)."""
+    v = VanishConfig(chance=0.4, max=2)
+    a = make_vanish_plan(v, ["a1", "a2", "a3"], 10, random.Random("vanish:7"))
+    b = make_vanish_plan(v, ["x1", "x2", "x3"], 10, random.Random("vanish:7"))
+    assert [sorted(d.values()) for d in a] == [sorted(d.values()) for d in b]
+    always = make_vanish_plan(VanishConfig(chance=1.0, max=1), ["a1", "a2"], 3, random.Random(0))
+    assert always == [{"a1": 1, "a2": 1}] * 3
+
+
+def test_vanish_takes_newest_raw_then_dried_after_rot():
+    """썩음 다음에 처리하고 가장 최근 날생선부터 뺀다 → 오늘 밤 썩을 생선은 사라짐에 쓰이지 않는다."""
+    world = make_vanish_world(chance=1.0, vmax=1)
+    world.day = 3
+    for a in world.agents:
+        a.raw_fish, a.dried_fish = {}, 0
+    a1 = world.get_agent("a1")
+    a1.raw_fish = {1: 2, 2: 1, 3: 2}  # rot_days 2: 1일 생선은 오늘 밤 썩음
+    a1.dried_fish = 1
+    world.vanish_plan[2] = {"a1": 4}
+    res = run_winter_day(world, {})
+    assert [(t.src, t.dst, t.n) for t in res.transfers if t.kind == "rot"] == [("a1", None, 1)]
+    # 먹기 1(오래된 1일 생선) → 썩음 1(1일 남은 1) → 사라짐 4: 3일 2 → 2일 1 → 말린 1
+    assert [(t.src, t.dst, t.n) for t in res.transfers if t.kind == "vanish"] == [("a1", None, 4)]
+    assert a1.raw_fish == {} and a1.dried_fish == 0
+    assert a1.rotted_last_night == 1 and a1.lost_last_night == 4  # 아침 공지에는 합쳐 5로 보인다
+
+
+def test_vanish_only_what_is_in_basket_and_skips_fallen():
+    world = make_vanish_world(chance=1.0, vmax=1)
+    world.day = 2
+    for a in world.agents:
+        a.raw_fish, a.dried_fish = {}, 0
+    world.get_agent("a1").raw_fish = {2: 2}
+    world.get_agent("a2").alive = False
+    world.vanish_plan[1] = {"a1": 5, "a2": 3}
+    gone = vanish_fish(world)
+    assert gone == {"a1": 2}

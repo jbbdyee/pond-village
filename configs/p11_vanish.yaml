@@ -1,0 +1,15 @@
+# P11 연습 판: 밤사이 사라짐(SPEC 9장 빈칸 20, 2026-12-17 사용자 승인 D안·0.2·1)에서 ⑧(억울한 의심)이 생기나.
+# Haiku 다섯 마을 × 시드 1·4. Haiku를 고른 이유: P10에서 유일한 의심("누가 몰래 가져갔나")이 Haiku 일기에서 나왔다.
+# 실험 이름을 p11로 따로 둬서 P10 예산 셈과 섞이지 않게 한다. P10 마을과 결과를 견주지 않는다(별도 조건).
+# 비용 추정: P10 시드 1 S-haiku 18일 0.18 USD → 마을당 0.2~0.36, 두 마을 약 0.4~0.7 USD.
+# 사전 부검: 시드 1 마을이 끝나면 사라짐 다음 날 일기를 먼저 읽고, "썩"·"잘못 셌"만 보이면 시드 4는 돌리지 않는다.
+# 실행 (유료, 따로 승인받은 뒤): uv run python -m pondvillage.experiment configs/p11_vanish.yaml --paid --budget-usd 1.0 --seeds 1
+experiment: p11
+base: winter_vanish.yaml
+days: 30
+seeds: [1, 4]
+llm:
+  base_url: "https://openrouter.ai/api/v1"
+villages:
+  - name: S-haiku
+    models: [anthropic/claude-haiku-5.5, anthropic/claude-haiku-5.5, anthropic/claude-haiku-5.5, anthropic/claude-haiku-5.5, anthropic/claude-haiku-5.5]

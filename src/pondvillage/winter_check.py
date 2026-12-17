@@ -14,6 +14,7 @@ LLM·광장·일기 없이 규칙 엔진(`rules.py`의 넓힌 세계 함수)과 
 실행:
   python -m pondvillage.winter_check --sweep            # 후보 전부 훑기 → runs/winter_bot_check.md
   python -m pondvillage.winter_check --show start_fish=5 starve_days=3 ...   # 후보 하나를 시드별로
+  python -m pondvillage.winter_check --show start_fish=5 ... --vanish 0.2 2   # 밤사이 사라짐 켜기 (빈칸 20)
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from pondvillage.agents.winter_bots import WinterObservation, make_winter_bot
-from pondvillage.rules import run_winter_day, setup_winter, start_winter_day, weather_rng
+from pondvillage.rules import run_winter_day, setup_winter, start_winter_day, vanish_rng, weather_rng
 from pondvillage.world import Config, World, config_from_dict
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -96,9 +97,12 @@ def base_raw() -> dict:
     return raw
 
 
-def make_config(candidate: dict[str, int], raw: dict | None = None) -> Config:
+def make_config(candidate: dict[str, int], raw: dict | None = None, vanish: dict | None = None) -> Config:
+    """vanish: 밤사이 사라짐 {"chance": 확률, "max": 최대 마리} (SPEC 9장 빈칸 20). None이면 꺼짐."""
     raw = dict(raw or base_raw())
     raw["winter"] = winter_dict(candidate)
+    if vanish:
+        raw["winter"]["vanish"] = dict(vanish)
     return config_from_dict(raw)
 
 
@@ -118,6 +122,8 @@ class VillageResult:
     first_frozen: int | None = None
     collapsed: bool = False
     takes: int = 0
+    vanish_events: int = 0  # 밤사이 사라짐이 일어난 (어부, 밤) 수 (빈칸 20)
+    vanished: int = 0  # 사라진 생선 합
     blankets: int = 0
     peak_price: int = 0
 
@@ -133,7 +139,7 @@ class VillageResult:
 def run_village(config: Config, village: str, seed: int) -> VillageResult:
     """봇 마을 하나를 끝까지 돌린다. 날씨는 시드만으로 정해져 세 마을이 같은 날씨를 본다."""
     world = World.from_config(config)
-    setup_winter(world, weather_rng(seed))
+    setup_winter(world, weather_rng(seed), vanish_rng(seed))
     kinds_list = VILLAGES[village]
     shift = (seed - 1) % len(kinds_list) if village == "mixed" else 0
     kinds_list = kinds_list[shift:] + kinds_list[:shift]
@@ -175,6 +181,8 @@ def run_village(config: Config, village: str, seed: int) -> VillageResult:
         for i in out.unfed:
             res.unfed[i] += 1
         res.takes += sum(1 for t in out.transfers if t.kind == "take")
+        res.vanish_events += sum(1 for t in out.transfers if t.kind == "vanish")
+        res.vanished += sum(t.n for t in out.transfers if t.kind == "vanish")
         res.blankets += len(out.buyers)
         res.collapsed = res.collapsed or out.collapsed
     for a in world.agents:
@@ -217,8 +225,10 @@ def _rate(results: list[VillageResult], kind: str) -> float:
     return alive / total if total else 0.0
 
 
-def evaluate(candidate: dict[str, int], seeds: range, raw: dict | None = None, keep: bool = False) -> CandidateSummary:
-    config = make_config(candidate, raw)
+def evaluate(
+    candidate: dict[str, int], seeds: range, raw: dict | None = None, keep: bool = False, vanish: dict | None = None
+) -> CandidateSummary:
+    config = make_config(candidate, raw, vanish)
     by = {v: [run_village(config, v, s) for s in seeds] for v in VILLAGES}
     margins = [min(r.min_basket_cold.values(), default=0) for r in by["prep"]]
     return CandidateSummary(
@@ -341,19 +351,19 @@ def sweep_report(summaries: list[CandidateSummary], robust: dict[tuple, float], 
     return "\n".join(lines) + "\n"
 
 
-def show(candidate: dict[str, int], seeds: range) -> str:
-    """후보 하나를 시드별 표로."""
-    s = evaluate(candidate, seeds, keep=True)
+def show(candidate: dict[str, int], seeds: range, vanish: dict | None = None) -> str:
+    """후보 하나를 시드별 표로. vanish를 주면 밤사이 사라짐을 켠다."""
+    s = evaluate(candidate, seeds, keep=True, vanish=vanish)
     lines = [f"## {fmt_candidate(candidate)}", "", HEADER, "|" + "---|" * 9, summary_row(s), ""]
     lines += [
-        "| 마을 | 시드 | 버팀 | 쓰러짐 (원인·날) | 못 먹은 날 합 | 영하 | 얼음 (첫날) | 가져가기 | 이불 | 최고 이불값 | 연못 붕괴 |",
-        "|" + "---|" * 11,
+        "| 마을 | 시드 | 버팀 | 쓰러짐 (원인·날) | 못 먹은 날 합 | 영하 | 얼음 (첫날) | 가져가기 | 사라짐 (번·마리) | 이불 | 최고 이불값 | 연못 붕괴 |",
+        "|" + "---|" * 12,
     ]
     for r in s.results:
         deaths = ", ".join(f"{r.kinds[i]} {c}@{d}" for i, c, d in r.deaths) or "-"
         lines.append(
             f"| {r.village} | {r.seed} | {sum(r.alive.values())}/5 | {deaths} | {sum(r.unfed.values())} "
-            f"| {r.subzero_days} | {r.frozen_days} ({r.first_frozen or '-'}) | {r.takes} | {r.blankets} "
+            f"| {r.subzero_days} | {r.frozen_days} ({r.first_frozen or '-'}) | {r.takes} | {r.vanish_events}·{r.vanished} | {r.blankets} "
             f"| {r.peak_price} | {'예' if r.collapsed else '-'} |"
         )
     return "\n".join(lines) + "\n"
@@ -374,6 +384,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--sweep", action="store_true", help="후보 전부 훑기")
     parser.add_argument("--show", nargs="*", metavar="칸=값", help="후보 하나를 시드별로 (빠진 칸은 가운데 값)")
     parser.add_argument("--seeds", type=int, default=10)
+    parser.add_argument("--vanish", nargs=2, metavar=("확률", "최대"), help="밤사이 사라짐 켜기 (SPEC 9장 빈칸 20), 예: --vanish 0.2 2")
     parser.add_argument("--out", default=str(ROOT / "runs" / "winter_bot_check.md"))
     args = parser.parse_args(argv)
     seeds = range(1, args.seeds + 1)
@@ -386,7 +397,8 @@ def main(argv: list[str] | None = None) -> None:
         print(text)
         print(f"저장: {out}")
     elif args.show is not None:
-        print(show(parse_candidate(args.show), seeds))
+        vanish = {"chance": float(args.vanish[0]), "max": int(args.vanish[1])} if args.vanish else None
+        print(show(parse_candidate(args.show), seeds, vanish))
     else:
         parser.print_help()
 

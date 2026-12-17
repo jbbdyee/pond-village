@@ -27,6 +27,9 @@ winter:
     fall_at_most: 1
     step: 1
   show_loss_cause: false # 아침 공지에 줄어든 생선의 원인(썩음/그 밖에)을 나눠 보일지. false = "밤사이 줄어든 N마리" 한 줄 (SPEC 9장 빈칸 18, 2026-12-15 사용자 승인). true = 2026-12-13 연습 판과 같은 공지
+  # vanish:              # 밤사이 사라짐 (SPEC 9장 빈칸 20, 2026-12-17 사용자 승인 D안). 여기선 꺼짐. 켠 설정은 configs/winter_vanish.yaml
+  #   chance: 0.2         # 날마다·어부마다 일어날 확률 (승인 값)
+  #   max: 1              # 한 번에 사라지는 최대 수 (1~max)
   parts:                 # 요소마다 켜고 끄기 (장면 원인 가르기용)
     hunger: true
     rot: true

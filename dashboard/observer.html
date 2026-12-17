@@ -290,6 +290,7 @@ function buildWinter(r,d){
  step(1800,()=>{
   tr.filter(t=>t.kind==="take").forEach(t=>{const i=idx(t.to);if(i>=0)pop(i,"🌙 +"+t.n);note("몰래",`<b>${esc(nm(t.to))}</b>가 <b>${esc(nm(t.from))}</b>의 바구니에서 생선 ${esc(t.n)}마리를 몰래 가져갔어요 <small>(${t.hidden&&t.hidden>=t.n?`어차피 오늘 밤 썩을 생선이라 ${esc(nm(t.from))}는 알 길이 없어요`:`${esc(nm(t.from))}는 아침에 줄어든 수만 봐요`})</small>`)});
   tr.filter(t=>t.kind==="rot").forEach(t=>note("썩음",`<b>${esc(nm(t.from))}</b> 날생선 ${esc(t.n)}마리가 썩었어요${r.loss_cause_shown?"":` <small>(${esc(nm(t.from))}는 아침에 썩었는지 모른 채 줄어든 수만 봐요)</small>`}`));
+  tr.filter(t=>t.kind==="vanish").forEach(t=>note("사라짐",`<b>${esc(nm(t.from))}</b>의 바구니에서 생선 ${esc(t.n)}마리가 아무도 모르게 사라졌어요 <small>(규칙 설명에 없는 일이에요. ${esc(nm(t.from))}는 아침에 줄어든 수만 봐요)</small>`));
   if(cold){const c=F.filter((f,i)=>palive[i]&&!am(f.id).blanket);note("추위",c.length?`이불 없이 잔 사람: ${c.map(f=>esc(f.n)).join(", ")}`:"영하의 밤, 모두 이불을 덮었어요")}
   if(rec.collapsed)svg.querySelector("#pondw").style.opacity=.15;setStock(rec.stock_end);
   note("밤",rec.collapsed?`연못은 무너진 채예요 (남은 물고기 ${esc(rec.stock_end)}마리)`:`연못이 다시 찼어요 ${esc(rec.stock_start-rec.total_catch)} → <b>${esc(rec.stock_end)}</b>`);
