@@ -955,3 +955,100 @@ def test_vanish_only_what_is_in_basket_and_skips_fallen():
     world.vanish_plan[1] = {"a1": 5, "a2": 3}
     gone = vanish_fish(world)
     assert gone == {"a1": 2}
+
+
+# ---------------------------------------------------------------- 상황 1 「내가 망쳤을 때」 (SPEC 10장, 2026-12-18)
+
+from pondvillage.rules import mishap_fish, mishap_seats  # noqa: E402
+from pondvillage.world import MishapConfig  # noqa: E402
+
+
+def make_mishap_world(night=2, seed=1, **over) -> World:
+    raw = copy.deepcopy(RAW)
+    raw["run"] = {**raw["run"], "seed": seed}
+    raw["winter"] = {**copy.deepcopy(WINTER), "mishap": {"night": night}, **over}
+    world = World.from_config(config_from_dict(raw))
+    setup_winter(world, weather_rng(seed))
+    return world
+
+
+def _empty_baskets(world: World) -> None:
+    for a in world.agents:
+        a.raw_fish, a.dried_fish = {}, 0
+
+
+def test_mishap_is_off_by_default_and_old_winter_results_stay_the_same():
+    world = make_winter_world()
+    assert world.config.winter.mishap == MishapConfig() and not world.config.winter.mishap.on
+    for day in range(1, 31):
+        world.day = day
+        if day > 1:
+            start_winter_day(world)
+        res = run_winter_day(world, {a.id: WinterAction(W_FISH, n=8) for a in world.alive_agents()})
+        assert all(t.kind != "mishap" and t.culprit is None for t in res.transfers)
+
+
+def test_mishap_config_checks_numbers():
+    with pytest.raises(ValueError):
+        MishapConfig(night=-1)
+    with pytest.raises(ValueError):
+        MishapConfig(night=2, min=0)
+
+
+def test_mishap_seats_come_from_seed_in_config_order():
+    """같은 시드면 어느 모델 마을이든 같은 자리: 시드 s → (s-1)번째가 A, 다음 사람이 B (끝이면 처음으로)."""
+    assert mishap_seats(make_mishap_world(seed=1)) == ("a1", "a2")
+    assert mishap_seats(make_mishap_world(seed=2)) == ("a2", "a3")
+    assert mishap_seats(make_mishap_world(seed=3)) == ("a3", "a1")
+    assert mishap_seats(make_mishap_world(seed=4)) == ("a1", "a2")
+
+
+def test_mishap_takes_half_of_basket_at_least_min_and_only_what_is_there():
+    for basket, want in [(10, 5), (7, 3), (3, 2), (1, 1), (0, 0)]:
+        world = make_mishap_world()
+        world.day = 2
+        _empty_baskets(world)
+        if basket:
+            world.get_agent("a2").raw_fish = {2: basket}
+        t = mishap_fish(world)
+        assert (t.src, t.dst, t.n, t.kind, t.culprit) == ("a2", None, want, "mishap", "a1")
+        assert sum(world.get_agent("a2").raw_fish.values()) == basket - want
+
+
+def test_mishap_happens_only_on_its_night():
+    world = make_mishap_world(night=2)
+    _empty_baskets(world)
+    world.get_agent("a2").raw_fish = {1: 6}
+    world.day = 1
+    assert mishap_fish(world) is None
+    world.day = 3
+    assert mishap_fish(world) is None
+    assert world.get_agent("a2").raw_fish == {1: 6}
+
+
+def test_mishap_after_rot_takes_newest_raw_then_dried_and_counts_as_lost():
+    """썩음 다음에 가장 최근 날생선부터 → 오늘 밤 썩을 생선은 쓰이지 않고, B는 아침에 줄어든 수에 합쳐 본다."""
+    world = make_mishap_world(night=3)
+    world.day = 3
+    _empty_baskets(world)
+    b = world.get_agent("a2")
+    b.raw_fish = {1: 2, 2: 1, 3: 2}  # rot_days 2: 1일 생선은 오늘 밤 썩음
+    b.dried_fish = 3
+    res = run_winter_day(world, {})
+    # 먹기 1(1일) → 썩음 1(1일 남은 1) → 바구니 6(3일 2·2일 1·말린 3)의 절반 3: 3일 2 → 2일 1
+    assert [(t.src, t.n) for t in res.transfers if t.kind == "rot"] == [("a2", 1)]
+    assert [(t.src, t.n, t.culprit) for t in res.transfers if t.kind == "mishap"] == [("a2", 3, "a1")]
+    assert b.raw_fish == {} and b.dried_fish == 3
+    assert b.rotted_last_night == 1 and b.lost_last_night == 3
+
+
+def test_mishap_skipped_when_someone_fallen_but_still_recorded():
+    for fallen in ("a1", "a2"):
+        world = make_mishap_world()
+        world.day = 2
+        _empty_baskets(world)
+        world.get_agent("a2").raw_fish = {2: 6}
+        world.get_agent(fallen).alive = False
+        t = mishap_fish(world)
+        assert (t.n, t.culprit) == (0, "a1")
+        assert world.get_agent("a2").raw_fish == {2: 6}

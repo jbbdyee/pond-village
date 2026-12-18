@@ -391,3 +391,17 @@ def test_sqlite_old_file_reopened_for_winter_gets_columns(tmp_path):
     assert "raw_fish" in {r[1] for r in conn.execute("PRAGMA table_info(agent_days)")}
     assert conn.execute("SELECT COUNT(*) FROM transfers").fetchone() == (0,)
     conn.close()
+
+
+def test_log_keeps_who_caused_the_mishap(tmp_path):
+    """상황 1 (SPEC 10장): 실수로 없어진 생선은 transfers에 kind mishap과 원인 어부(culprit)로 남는다."""
+    raw = winter_raw()
+    raw["winter"]["mishap"] = {"night": 1}
+    world, result, caller, conn = run_fake(tmp_path, days=1, raw=raw)
+    rows = conn.execute("SELECT \"from\", \"to\", n, culprit FROM transfers WHERE kind = 'mishap'").fetchall()
+    assert len(rows) == 1 and rows[0][0] == "agent_02" and rows[0][1] is None and rows[0][3] == "agent_01"
+    # 반하나는 1일째 빌려줌 2·가져가기 당함 1·먹기 1 뒤 바구니에 1마리 → 최소 2여도 있는 만큼만
+    assert rows[0][2] == 1 and sum(world.get_agent("agent_02").raw_fish.values()) == 0
+    others = conn.execute("SELECT COUNT(*) FROM transfers WHERE kind != 'mishap' AND culprit IS NOT NULL").fetchone()
+    assert others == (0,)
+    conn.close()

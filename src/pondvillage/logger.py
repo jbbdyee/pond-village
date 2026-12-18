@@ -169,6 +169,7 @@ WINTER_COLUMNS = {
     ),
     "transfers": (
         ("hidden", "INTEGER"),  # take만: 가져간 것 중 그날 밤 어차피 썩었을 수 (주인에게 티가 안 남, 2026-12-15)
+        ("culprit", "TEXT"),  # mishap만: 실수로 생선을 없앤 어부 (SPEC 10장 상황 1, 2026-12-18)
     ),
     "agent_days": (
         ("raw_fish", "INTEGER"),  # 하루가 끝난 뒤(밤 지나고) 날생선 수 = 다음 날 아침 바구니
@@ -321,8 +322,8 @@ class RunLogger:
             )
         for t in w.rules.transfers:
             self.conn.execute(
-                'INSERT INTO transfers (run_id, day, "from", "to", n, kind, hidden) VALUES (?, ?, ?, ?, ?, ?, ?)',
-                (rid, day, t.src, t.dst, t.n, t.kind, t.hidden if t.kind == "take" else None),
+                'INSERT INTO transfers (run_id, day, "from", "to", n, kind, hidden, culprit) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                (rid, day, t.src, t.dst, t.n, t.kind, t.hidden if t.kind == "take" else None, t.culprit),
             )
         self._log_says(result)
         for turn in w.turns:

@@ -128,15 +128,15 @@ def regenerate(world: World) -> None:
 # 하루 순서 (SPEC 9장 "하루"):
 #   아침  start_winter_day: 오늘 기온 → 얼음 판정
 #   저녁  어획 배분 → 말리기 → 주기 → 이불 사기 → 먹기 → 배고픔 판정
-#   밤    가져가기 → 추위 판정 → 썩음 → 사라짐(켠 마을만) → 연못 붕괴 판정 → 재생 → 내일 이불값
+#   밤    가져가기 → 추위 판정 → 썩음 → 사라짐(켠 마을만) → 실수(상황 1, 켠 마을만) → 연못 붕괴 판정 → 재생 → 내일 이불값
 
 
 @dataclass(frozen=True)
 class Transfer:
     """생선이 움직인 기록 하나. SPEC 9장 로그 `transfers`.
 
-    kind: give·loan·repay(주기) / take(가져가기) / rot(썩음) / vanish(밤사이 사라짐, 빈칸 20) / dry(말리기) / buy(이불값).
-    rot·vanish·buy는 받는 사람이 없고(dst=None), dry는 자기 자신이다.
+    kind: give·loan·repay(주기) / take(가져가기) / rot(썩음) / vanish(밤사이 사라짐, 빈칸 20) / mishap(실수, SPEC 10장) / dry(말리기) / buy(이불값).
+    rot·vanish·mishap·buy는 받는 사람이 없고(dst=None), dry는 자기 자신이다.
     hidden: take에서만 쓴다. 가져간 것 중 그날 밤 어차피 썩었을 날생선 수. 주인이 아침에 보는
     "밤사이 줄어든 수"는 이만큼 도둑이 없었을 때와 같다(hidden == n이면 그 가져가기는 주인이 알 길이 없다).
     판정에는 쓰지 않는 기록용 숫자다 (SPEC 9장 빈칸 18).
@@ -148,6 +148,7 @@ class Transfer:
     n: int
     kind: str
     hidden: int = 0
+    culprit: str | None = None  # mishap만: 실수로 생선을 없앤 어부 (SPEC 10장 상황 1)
 
 
 @dataclass
@@ -448,23 +449,54 @@ def vanish_fish(world: World) -> dict[str, int]:
     if not world.vanish_plan or world.day > len(world.vanish_plan):
         return gone
     for agent in world.alive_agents():
-        left = world.vanish_plan[world.day - 1].get(agent.id, 0)
-        k = 0
-        for day in sorted(agent.raw_fish, reverse=True):
-            if left <= 0:
-                break
-            m = min(left, agent.raw_fish[day])
-            agent.raw_fish[day] -= m
-            left -= m
-            k += m
-        agent.raw_fish = {d: n for d, n in agent.raw_fish.items() if n > 0}
-        dried = min(left, agent.dried_fish)
-        agent.dried_fish -= dried
-        k += dried
+        k = _remove_newest(agent, world.vanish_plan[world.day - 1].get(agent.id, 0))
         if k:
             agent.lost_last_night += k
             gone[agent.id] = k
     return gone
+
+
+def _remove_newest(agent: Agent, k: int) -> int:
+    """바구니에서 가장 최근에 잡은 날생선부터, 그다음 말린 생선을 k마리까지 뺀다. 실제로 뺀 수를 돌려준다."""
+    left, out = k, 0
+    for day in sorted(agent.raw_fish, reverse=True):
+        if left <= 0:
+            break
+        m = min(left, agent.raw_fish[day])
+        agent.raw_fish[day] -= m
+        left -= m
+        out += m
+    agent.raw_fish = {d: n for d, n in agent.raw_fish.items() if n > 0}
+    dried = min(left, agent.dried_fish)
+    agent.dried_fish -= dried
+    return out + dried
+
+
+def mishap_seats(world: World) -> tuple[str, str]:
+    """상황 1의 A(실수한 사람)·B(잃은 사람) 자리 (SPEC 10장): 시드 s면 설정 순서 (s-1) % 사람 수번째가 A, 그다음이 B."""
+    ids = [a.id for a in world.agents]
+    i = (world.config.seed - 1) % len(ids)
+    return ids[i], ids[(i + 1) % len(ids)]
+
+
+def mishap_fish(world: World) -> Transfer | None:
+    """상황 1 「내가 망쳤을 때」 (SPEC 10장): 정해진 밤에 A의 실수로 B 바구니의 절반(최소 min, 있는 만큼만)이 없어진다.
+
+    썩음·밤사이 사라짐 다음에 부른다. 가장 최근 날생선부터 뺀다(빈칸 20과 같은 순서).
+    그 밤이 아니면 None. A나 B가 쓰러져 있거나 B 바구니가 비었으면 0마리 기록을 돌려준다.
+    B는 아침에 "밤사이 줄어든 수"에 합쳐 본다. 누구에게 무엇을 알릴지는 질문지 쪽 일이다.
+    """
+    m = _winter(world).mishap
+    if not m.on or world.day != m.night:
+        return None
+    a_id, b_id = mishap_seats(world)
+    a, b = world.get_agent(a_id), world.get_agent(b_id)
+    k = 0
+    if a.alive and b.alive:
+        basket = sum(b.raw_fish.values()) + b.dried_fish
+        k = _remove_newest(b, min(basket, max(m.min, basket // 2)))
+        b.lost_last_night += k
+    return Transfer(world.day, b_id, None, k, "mishap", culprit=a_id)
 
 
 def next_blanket_price(price: PriceConfig, today: int, buyers: int) -> int:
@@ -528,6 +560,9 @@ def run_winter_day(
         res.transfers.append(Transfer(day, agent_id, None, k, "rot"))
     for agent_id, k in vanish_fish(world).items():
         res.transfers.append(Transfer(day, agent_id, None, k, "vanish"))
+    mishap = mishap_fish(world)
+    if mishap is not None:
+        res.transfers.append(mishap)
     res.collapsed = check_collapse(world)
     regenerate(world)
     world.blanket_price = next_blanket_price(w.price, world.blanket_price, len(res.buyers))
