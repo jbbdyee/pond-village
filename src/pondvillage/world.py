@@ -173,7 +173,7 @@ class MishapConfig:
 
     night: 그 일이 일어나는 밤(그날 d의 밤). 0이면 꺼짐.
     min: 없어지는 최소 마릿수. 보통은 B 바구니의 절반(내림)이고, 바구니에 있는 만큼만.
-    A·B 자리는 시드로 정한다(`rules.mishap_seats`).
+    A·B 자리는 실행 시드로 정한다(`rules.mishap_seats`, `setup_winter`가 `World.mishap_pair`에 저장).
     """
 
     night: int = 0
@@ -368,6 +368,8 @@ class World:
     # 상황 1 실수 소식 (SPEC 10장): 실수가 일어난 밤에 규칙 엔진이 적고, 다음 날 아침 공지·기억 줄이 읽는다.
     # {"day": 밤의 날짜, "culprit": A, "victim": B, "n": 마릿수, "raw_only": 날생선만이었는지}. 없으면 None
     mishap_news: dict | None = None
+    # 상황 1 A(실수한 사람)·B(잃은 사람) id. 실수 장면을 켠 판에서 setup_winter가 실행 시드로 정한다. 꺼져 있으면 None
+    mishap_pair: tuple[str, str] | None = None
 
     @property
     def temperature(self) -> int | None:

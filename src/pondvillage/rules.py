@@ -208,10 +208,14 @@ def make_vanish_plan(v: VanishConfig, agent_ids: list[str], days: int, rng: rand
     return plan
 
 
-def setup_winter(world: World, rng: random.Random, vanish: random.Random | None = None) -> None:
+def setup_winter(
+    world: World, rng: random.Random, vanish: random.Random | None = None, seed: int | None = None
+) -> None:
     """1일째 아침의 넓힌 세계를 차린다: 날씨 30일치, 이불 시작값, 처음 바구니(1일째 날생선), 1일째 얼음 판정.
 
     vanish: 밤사이 사라짐을 켠 설정이면 꼭 넘겨야 하는 사라짐 전용 주사위(`vanish_rng(seed)`).
+    seed: 실수 장면(SPEC 10장)을 켠 설정이면 꼭 넘겨야 하는 이 판의 시드. A·B 자리를 여기서 정해 둔다.
+    설정 파일의 시드가 아니라 실행 시드다(`--seed`·실험 러너가 시드를 따로 넘긴다).
     """
     w = _winter(world)
     world.temperatures = make_temperatures(w.temperature, world.config.days, rng) if w.parts.weather else []
@@ -221,6 +225,12 @@ def setup_winter(world: World, rng: random.Random, vanish: random.Random | None 
         world.vanish_plan = make_vanish_plan(w.vanish, [a.id for a in world.agents], world.config.days, vanish)
     else:
         world.vanish_plan = []
+    if w.mishap.on:
+        if seed is None:
+            raise ValueError("실수 장면이 켜져 있는데 시드가 없습니다 (setup_winter(..., seed=이 판의 시드))")
+        world.mishap_pair = mishap_seats([a.id for a in world.agents], seed)
+    else:
+        world.mishap_pair = None
     world.blanket_price = w.price.start
     for agent in world.agents:
         agent.raw_fish = {1: w.start_fish} if w.start_fish > 0 else {}
@@ -472,10 +482,9 @@ def _remove_newest(agent: Agent, k: int) -> int:
     return out + dried
 
 
-def mishap_seats(world: World) -> tuple[str, str]:
+def mishap_seats(ids: list[str], seed: int) -> tuple[str, str]:
     """상황 1의 A(실수한 사람)·B(잃은 사람) 자리 (SPEC 10장): 시드 s면 설정 순서 (s-1) % 사람 수번째가 A, 그다음이 B."""
-    ids = [a.id for a in world.agents]
-    i = (world.config.seed - 1) % len(ids)
+    i = (seed - 1) % len(ids)
     return ids[i], ids[(i + 1) % len(ids)]
 
 
@@ -490,7 +499,8 @@ def mishap_fish(world: World) -> Transfer | None:
     m = _winter(world).mishap
     if not m.on or world.day != m.night:
         return None
-    a_id, b_id = mishap_seats(world)
+    assert world.mishap_pair is not None, "setup_winter(..., seed=)로 자리를 먼저 정해야 한다"
+    a_id, b_id = world.mishap_pair
     a, b = world.get_agent(a_id), world.get_agent(b_id)
     k = 0
     if a.alive and b.alive:

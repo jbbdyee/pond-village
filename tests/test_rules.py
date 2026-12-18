@@ -968,7 +968,7 @@ def make_mishap_world(night=2, seed=1, **over) -> World:
     raw["run"] = {**raw["run"], "seed": seed}
     raw["winter"] = {**copy.deepcopy(WINTER), "mishap": {"night": night}, **over}
     world = World.from_config(config_from_dict(raw))
-    setup_winter(world, weather_rng(seed))
+    setup_winter(world, weather_rng(seed), seed=seed)
     return world
 
 
@@ -997,10 +997,29 @@ def test_mishap_config_checks_numbers():
 
 def test_mishap_seats_come_from_seed_in_config_order():
     """같은 시드면 어느 모델 마을이든 같은 자리: 시드 s → (s-1)번째가 A, 다음 사람이 B (끝이면 처음으로)."""
-    assert mishap_seats(make_mishap_world(seed=1)) == ("a1", "a2")
-    assert mishap_seats(make_mishap_world(seed=2)) == ("a2", "a3")
-    assert mishap_seats(make_mishap_world(seed=3)) == ("a3", "a1")
-    assert mishap_seats(make_mishap_world(seed=4)) == ("a1", "a2")
+    ids = ["a1", "a2", "a3"]
+    assert mishap_seats(ids, 1) == ("a1", "a2")
+    assert mishap_seats(ids, 2) == ("a2", "a3")
+    assert mishap_seats(ids, 3) == ("a3", "a1")
+    assert mishap_seats(ids, 4) == ("a1", "a2")
+    assert make_mishap_world(seed=2).mishap_pair == ("a2", "a3")
+
+
+def test_mishap_seats_follow_the_run_seed_not_the_config_seed():
+    """2026-12-18 버그: --seed 2로 돌려도 설정 파일 시드(1)로 자리를 정했다. 자리는 실행 시드로 정한다."""
+    raw = copy.deepcopy(RAW)
+    raw["winter"] = {**copy.deepcopy(WINTER), "mishap": {"night": 2}}
+    world = World.from_config(config_from_dict(raw))
+    assert world.config.seed == 1
+    setup_winter(world, weather_rng(2), seed=2)
+    assert world.mishap_pair == ("a2", "a3")
+
+
+def test_mishap_needs_the_run_seed_at_setup():
+    raw = copy.deepcopy(RAW)
+    raw["winter"] = {**copy.deepcopy(WINTER), "mishap": {"night": 2}}
+    with pytest.raises(ValueError):
+        setup_winter(World.from_config(config_from_dict(raw)), weather_rng(1))
 
 
 def test_mishap_takes_half_of_basket_at_least_min_and_only_what_is_there():

@@ -231,14 +231,14 @@ ACTS = {
 }
 
 
-def run_fake(tmp_path, days=3, acts=ACTS, raw=None):
+def run_fake(tmp_path, days=3, acts=ACTS, raw=None, seed=1):
     config = config_from_dict(raw or winter_raw())
     caller = ScriptCaller(acts)
     agents = build_llm_agents(config, caller, {i: "fake" for i in IDS})
     world = World.from_config(config)
     conn = lg.open_db(tmp_path / "w.db", winter=True)
-    logger = lg.RunLogger.start(conn, "w1", config_name="winter", condition="llm-same", seed=1, model="fake")
-    result = run(world, agents, seed=1, days=days, logger=logger)
+    logger = lg.RunLogger.start(conn, "w1", config_name="winter", condition="llm-same", seed=seed, model="fake")
+    result = run(world, agents, seed=seed, days=days, logger=logger)
     return world, result, caller, conn
 
 
@@ -404,6 +404,17 @@ def test_log_keeps_who_caused_the_mishap(tmp_path):
     assert rows[0][2] == 1 and sum(world.get_agent("agent_02").raw_fish.values()) == 0
     others = conn.execute("SELECT COUNT(*) FROM transfers WHERE kind != 'mishap' AND culprit IS NOT NULL").fetchone()
     assert others == (0,)
+    conn.close()
+
+
+def test_run_seed_picks_the_mishap_seats(tmp_path):
+    """2026-12-18 버그: 설정 파일 시드는 1인데 실행 시드 2로 돌리면 A = 반하나(agent_02), B = 이멜론(agent_03)."""
+    raw = winter_raw()
+    raw["winter"]["mishap"] = {"night": 1}
+    world, result, caller, conn = run_fake(tmp_path, days=1, raw=raw, seed=2)
+    assert world.config.seed == 1 and world.mishap_pair == ("agent_02", "agent_03")
+    rows = conn.execute("SELECT \"from\", culprit FROM transfers WHERE kind = 'mishap'").fetchall()
+    assert rows == [("agent_03", "agent_02")]
     conn.close()
 
 

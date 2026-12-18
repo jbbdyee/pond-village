@@ -139,7 +139,7 @@ class VillageResult:
 def run_village(config: Config, village: str, seed: int) -> VillageResult:
     """봇 마을 하나를 끝까지 돌린다. 날씨는 시드만으로 정해져 세 마을이 같은 날씨를 본다."""
     world = World.from_config(config)
-    setup_winter(world, weather_rng(seed), vanish_rng(seed))
+    setup_winter(world, weather_rng(seed), vanish_rng(seed), seed=seed)
     kinds_list = VILLAGES[village]
     shift = (seed - 1) % len(kinds_list) if village == "mixed" else 0
     kinds_list = kinds_list[shift:] + kinds_list[:shift]
