@@ -230,7 +230,7 @@ def test_bots_stay_silent_even_with_talk_on():
 def test_bad_say_answer_is_silent_but_day_goes_on():
     agents = talkers(a1=lambda ctx: {PARSE_ERROR_KEY: "두 번 모두 실패"})
     world = World.from_config(make_config())
-    d = run_day(world, agents, make_rng(1, "estimate"))
+    d = run_day(world, agents, make_rng(1, "estimate"), talk_rng=make_rng(1, "talk_order"))
     a1 = next(s for s in d.says if s.agent_id == "a1")
     assert a1.decision.silent and len(d.says) == 5 and len(d.messages) == 4
     assert d.total_catch == 50
@@ -241,7 +241,7 @@ def test_departed_fisher_is_not_asked_to_talk():
     world = World.from_config(make_config())
     world.get_agent("a5").alive = False
     agents = talkers()
-    d = run_day(world, agents, make_rng(1, "estimate"))
+    d = run_day(world, agents, make_rng(1, "estimate"), talk_rng=make_rng(1, "talk_order"))
     assert agents["a5"].say_seen == [] and len(d.says) == 4
     assert all("어부5" not in a.say_seen[0].neighbors for i, a in agents.items() if i != "a5")
 
@@ -251,7 +251,7 @@ def test_trust_reaches_prompts_only_when_talk_is_on():
         agents = talkers()
         world = World.from_config(make_config(talk=talk))
         world.get_agent("a1").trust = {"a2": 0.9}
-        run_day(world, agents, make_rng(1, "estimate"))
+        run_day(world, agents, make_rng(1, "estimate"), talk_rng=make_rng(1, "talk_order"))
         assert ("어부2 0.9" in agents["a1"].fish_seen[0].memory) is talk
 
 
@@ -394,5 +394,22 @@ def test_beliefs_from_diary_are_untouched_by_talk():
     world = World.from_config(make_config())
     world.get_agent("a1").beliefs = Beliefs(80, 0.5, 8)
     agents = talkers()
-    run_day(world, agents, make_rng(1, "estimate"))
+    run_day(world, agents, make_rng(1, "estimate"), talk_rng=make_rng(1, "talk_order"))
     assert "약 80마리" in agents["a1"].say_seen[0].memory
+
+
+def test_talk_day_without_talk_order_rng_stops():
+    # 설정 시드로 조용히 대신 만들면 --seed 2 판도 시드 1 말 순서가 된다 (2026-12-18)
+    world = World.from_config(make_config())
+    try:
+        run_day(world, talkers(), make_rng(1, "estimate"))
+    except ValueError as e:
+        assert "talk_rng" in str(e)
+    else:
+        raise AssertionError("talk_rng 없이 대화 마을이 돌았다")
+
+
+def test_quiet_day_needs_no_talk_order_rng():
+    world = World.from_config(make_config(talk=False))
+    d = run_day(world, {i: CooperativeBot(i) for i in IDS}, make_rng(1, "estimate"))
+    assert d.says == []

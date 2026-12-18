@@ -246,7 +246,10 @@ def run_day(
     # 2. 광장
     says = []
     if world.config.talk.enabled:
-        rng = talk_rng if talk_rng is not None else make_rng(world.config.seed, "talk_order")
+        if talk_rng is None:
+            # 설정 시드로 대신 만들면 --seed와 다른 말 순서가 조용히 나온다 (2026-12-18, 실수 장면 자리 버그와 같은 꼴)
+            raise ValueError("대화를 켠 마을은 실행 시드로 만든 talk_rng를 넘겨야 합니다")
+        rng = talk_rng
         says = _plaza_phase(world, agents, estimate, yesterday_total, rng, notices=notices)
     messages = plaza_messages(says)
 

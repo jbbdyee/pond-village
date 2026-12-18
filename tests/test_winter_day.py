@@ -476,3 +476,21 @@ def test_mishap_texts_say_fish_when_dried_mixed():
     assert "생선 3마리가 물에 빠져" in secret and "날생선" not in secret
     news, secret, line = memory.mishap_texts("반하나", 3, raw_only=True, is_culprit=False)
     assert secret is None and line == "어젯밤 반하나의 바구니에서 생선 3마리가 사라짐(원인 모름)."
+
+
+def test_winter_talk_day_without_talk_order_rng_stops():
+    # 실제 러너는 실행 시드로 만든 talk_rng를 넘긴다. 빠뜨리면 설정 시드로 대신하지 않고 멈춘다 (2026-12-18)
+    from pondvillage import rules, winter_day
+    from pondvillage.runner import make_rng
+
+    config = config_from_dict(winter_raw())
+    assert config.talk.enabled
+    agents = build_llm_agents(config, ScriptCaller(ACTS), {i: "fake" for i in IDS})
+    world = World.from_config(config)
+    rules.setup_winter(world, rules.weather_rng(2), rules.vanish_rng(2), seed=2)
+    try:
+        winter_day.run_day(world, agents, make_rng(2, "estimate"))
+    except ValueError as e:
+        assert "talk_rng" in str(e)
+    else:
+        raise AssertionError("talk_rng 없이 겨울 대화 마을이 돌았다")

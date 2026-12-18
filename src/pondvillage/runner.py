@@ -256,8 +256,8 @@ def run_day(
 ) -> DayResult:
     """`world.day` 하루를 진행하고 결과를 돌려준다. 날짜는 올리지 않는다 (`run`이 올린다).
 
-    talk_rng: 광장 말하기 순서를 섞을 rng. 대화를 켰는데 주지 않으면 설정 시드로 새로 만든다
-    (하루만 돌려 보는 테스트용. 여러 날은 `run`이 하나를 이어 쓴다).
+    talk_rng: 광장 말하기 순서를 섞을 rng (실행 시드로 만든 것). 대화를 켰는데 주지 않으면 멈춘다.
+    여러 날은 `run`이 하나를 이어 쓴다.
     """
     stock_start = world.pond.stock
 
@@ -267,7 +267,10 @@ def run_day(
     # 2. 광장 (대화를 켠 마을만)
     says: list[SayTurn] = []
     if world.config.talk.enabled:
-        rng = talk_rng if talk_rng is not None else make_rng(world.config.seed, "talk_order")
+        if talk_rng is None:
+            # 설정 시드로 대신 만들면 --seed와 다른 말 순서가 조용히 나온다 (2026-12-18, 실수 장면 자리 버그와 같은 꼴)
+            raise ValueError("대화를 켠 마을은 실행 시드로 만든 talk_rng를 넘겨야 합니다")
+        rng = talk_rng
         says = _plaza_phase(world, agents, estimate, yesterday_total, rng)
     messages = plaza_messages(says)
 
