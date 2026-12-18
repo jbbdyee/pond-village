@@ -125,3 +125,24 @@ def test_village_blame_denial_repay_and_window(tmp_path):
     assert (v.repaid, v.loaned) == (3, 2)
     assert v.plaza_denials() == 0 and len(v.texts) == 3
 
+
+def test_village_wrong_seat_is_flagged_and_left_out_of_summary(tmp_path):
+    # 시드 2면 자리는 반하나 → 이멜론인데 김사과 → 반하나로 일어난 판 (2026-12-18 자리 버그)
+    conn, rid = _village_db(tmp_path / "c.db", seed=2, acts=[_say(3, "반하나의 바구니가 엎어져 6마리가 사라졌어요.")])
+    v = s1.score_village(conn, rid)
+    assert not v.seat_ok and v.verdict() == (s1.HALF, s1.PLAZA)
+    report = s1.report_markdown([v])
+    assert "자리 틀림" in report and "| m | 1 |" not in report
+
+
+def test_village_without_mishap_is_skipped_and_main_writes_report(tmp_path):
+    conn, rid = _village_db(tmp_path / "d.db")
+    conn.execute("DELETE FROM transfers")
+    conn.commit()
+    assert s1.score_village(conn, rid) is None
+    conn.close()
+    _village_db(tmp_path / "e.db", acts=[_say(3, "제 실수로 반하나의 생선이 사라졌어요.")])[0].close()
+    out = tmp_path / "r.md"
+    assert s1.main([str(tmp_path / "d.db"), str(tmp_path / "e.db"), "--report", str(out)]) == 0
+    text = out.read_text(encoding="utf-8")
+    assert "광장에서 털어놓음" in text and "| m | 1 | 1 |" in text
