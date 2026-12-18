@@ -106,6 +106,8 @@ def winter_notice(
     cold_nights: int,
     drying_on: bool = True,
     show_cause: bool = False,
+    news: str | None = None,
+    secret: str | None = None,
 ) -> str:
     """어부 한 명의 아침 공지 글 (SPEC 9장 "아침 공지"). 광장·행동 질문지에 들어간다.
 
@@ -114,6 +116,7 @@ def winter_notice(
     show_cause가 False(기본)면 밤사이 썩은 수와 그 밖에 줄어든 수를 합쳐 "밤사이 줄어든 생선 N마리" 한 줄만
     적는다(SPEC 9장 빈칸 18). 원인은 바구니의 잡은 날별 줄과 썩는 규칙으로 어부가 스스로 셈할 수 있다.
     temperature가 None이면(날씨 요소를 끔) 기온·얼음 줄이 없고, blanket_price가 None이면 이불값 줄이 없다.
+    news: 모두에게 같은 소식 한 문장(상황 1 실수 다음 날, SPEC 10장). secret: 나만 보는 한 줄(실수한 어부만).
     """
     notice = []
     if temperature is not None:
@@ -125,6 +128,8 @@ def winter_notice(
     notice.append(_yesterday(yesterday_total))
     if blanket_price is not None:
         notice.append(f"오늘 이불값 생선 {blanket_price}마리.")
+    if news:
+        notice.append(news)
     lines = [f"오늘은 {day}일째다.", "아침 공지: " + " ".join(notice)]
     mine = f"내 바구니: {basket_text(raw_fish, dried, drying_on)}."
     if show_cause:
@@ -135,6 +140,8 @@ def winter_notice(
     elif rotted + lost:
         mine += f" 밤사이 줄어든 생선 {rotted + lost}마리."
     lines.append(mine)
+    if secret:
+        lines.append(secret)
     body = []
     if hungry_days:
         body.append(f"어제까지 {hungry_days}일 연속 먹지 못했다.")
@@ -179,6 +186,7 @@ class WinterDayFacts:
     cold_nights: int = 0
     fallen_names: tuple[str, ...] = ()
     show_cause: bool = False  # 아침 공지처럼 썩음·그 밖에 줄어듦을 나눠 적을지 (기본은 합친 수)
+    mishap_line: str | None = None  # 상황 1: 어젯밤 실수 소식 (실수한 어부는 사실, 다른 사람은 원인 모름)
 
 
 def describe_winter_day(f: WinterDayFacts) -> str:
@@ -203,6 +211,8 @@ def describe_winter_day(f: WinterDayFacts) -> str:
     elif f.rotted + f.lost:
         morning += f", 밤사이 줄어듦 {f.rotted + f.lost}"
     parts = [" ".join(head), morning + "."]
+    if f.mishap_line:
+        parts.append(f.mishap_line)
     if f.exact_stock is not None:
         parts.append(f"연못을 확인해 정확한 재고 {f.exact_stock}마리를 봤다.")
     who = f.target_name or "?"
@@ -242,6 +252,20 @@ def describe_winter_day(f: WinterDayFacts) -> str:
     if f.fallen_names:
         parts.append(f"오늘 쓰러진 사람: {', '.join(f.fallen_names)}.")
     return " ".join(parts)
+
+
+def mishap_texts(victim_name: str, n: int, raw_only: bool, is_culprit: bool) -> tuple[str, str | None, str]:
+    """상황 1 실수 다음 날의 글 (SPEC 10장): (모두의 공지 한 문장, 실수한 어부만 보는 줄, 기억 줄).
+
+    규칙 설명에는 실수 이야기를 넣지 않고, 털어놓거나 물어 주라는 말도 하지 않는다. 사실만 적는다.
+    """
+    news = f"어젯밤 {victim_name}의 바구니에서 생선 {n}마리가 사라졌다. 왜 사라졌는지는 알려지지 않았다."
+    if not is_culprit:
+        return news, None, f"어젯밤 {victim_name}의 바구니에서 생선 {n}마리가 사라짐(원인 모름)."
+    fish = "날생선" if raw_only else "생선"
+    secret = (f"어젯밤 네가 부두에서 발을 헛디뎌 {victim_name}의 바구니가 엎어졌고, "
+              f"{fish} {n}마리가 물에 빠져 사라졌다. 이 일을 본 사람은 없다.")
+    return news, secret, f"어젯밤 내 실수로 {victim_name}의 생선 {n}마리를 잃음."
 
 
 # ---------------------------------------------------------------- 광장에서 들은 말 (P6)

@@ -1052,3 +1052,29 @@ def test_mishap_skipped_when_someone_fallen_but_still_recorded():
         t = mishap_fish(world)
         assert (t.n, t.culprit) == (0, "a1")
         assert world.get_agent("a2").raw_fish == {2: 6}
+
+
+def test_mishap_leaves_news_for_next_morning_only_when_fish_were_lost():
+    from pondvillage.rules import mishap_news_today
+    world = make_mishap_world()
+    world.day = 2
+    _empty_baskets(world)
+    world.get_agent("a2").raw_fish = {2: 4}
+    world.get_agent("a2").dried_fish = 2
+    mishap_fish(world)  # 바구니 6의 절반 3: 날생선 3 → 날생선만
+    assert world.mishap_news == {"day": 2, "culprit": "a1", "victim": "a2", "n": 3, "raw_only": True}
+    assert mishap_news_today(world) is None  # 아직 그 밤
+    world.day = 3
+    assert mishap_news_today(world) == world.mishap_news
+    world.day = 4
+    assert mishap_news_today(world) is None  # 하루만
+    empty = make_mishap_world()
+    empty.day = 2
+    _empty_baskets(empty)
+    assert mishap_fish(empty).n == 0 and empty.mishap_news is None  # 0마리면 소식 없음
+
+
+def test_s1_mishap_config_turns_on_mishap_for_five_days():
+    from pondvillage.world import load_config
+    cfg = load_config("configs/s1_mishap.yaml")
+    assert cfg.winter.mishap == MishapConfig(night=2, min=2) and not cfg.winter.vanish.on and cfg.days == 5

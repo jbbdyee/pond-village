@@ -84,9 +84,19 @@ def _morning(world: World) -> dict[str, Morning]:
     }
 
 
-def _notice(world: World, m: Morning, estimate: int, yesterday: int | None) -> str:
+def _mishap_texts(world: World, agent_id: str) -> tuple[str, str | None, str] | None:
+    """오늘 아침이 실수 다음 날이면 이 어부가 볼 (공지 한 문장, 나만 보는 줄, 기억 줄). 아니면 None (SPEC 10장)."""
+    news = rules.mishap_news_today(world)
+    if news is None:
+        return None
+    victim = world.get_agent(news["victim"]).name
+    return memory.mishap_texts(victim, news["n"], news["raw_only"], agent_id == news["culprit"])
+
+
+def _notice(world: World, agent_id: str, m: Morning, estimate: int, yesterday: int | None) -> str:
     w = world.config.winter
     assert w is not None
+    mishap = _mishap_texts(world, agent_id)
     return memory.winter_notice(
         world.day,
         temperature=world.temperature,
@@ -100,6 +110,8 @@ def _notice(world: World, m: Morning, estimate: int, yesterday: int | None) -> s
         cold_nights=m.cold_nights if w.parts.blanket else 0,
         drying_on=w.parts.drying,
         show_cause=w.show_loss_cause,
+        news=mishap[0] if mishap else None,
+        secret=mishap[1] if mishap else None,
     )
 
 
@@ -172,6 +184,7 @@ def _remember(
         gave = sum(t.n for t in res.transfers if t.src == agent.id and t.kind in GIVE_KINDS)
         raw_eve, dried_eve = day.evening.get(agent.id, (0, 0))
         temp = day.temperature
+        mishap = _mishap_texts(world, agent.id)
         facts = memory.WinterDayFacts(
             day=world.day,
             temperature=temp,
@@ -203,6 +216,7 @@ def _remember(
             cold_nights=agent.cold_nights if agent.alive else w.cold_nights_limit,
             fallen_names=tuple(names[i] for i in fallen if i != agent.id),
             show_cause=w.show_loss_cause,
+            mishap_line=mishap[2] if mishap else None,
         )
         memory.remember(agent, world.day, memory.describe_winter_day(facts))
         plaza = memory.describe_plaza(world.day, messages, agent.id, names)
@@ -227,7 +241,7 @@ def run_day(
     # 1. 아침 공지 (추정치 주사위는 예전 마을과 같은 것을 쓴다)
     estimate = morning_estimate(stock_start, world.config.pond.estimate_noise, estimate_rng)
     morning = _morning(world)
-    notices = {i: _notice(world, m, estimate, yesterday_total) for i, m in morning.items()}
+    notices = {i: _notice(world, i, m, estimate, yesterday_total) for i, m in morning.items()}
 
     # 2. 광장
     says = []

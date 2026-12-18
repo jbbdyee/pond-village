@@ -365,6 +365,9 @@ class World:
     blanket_price: int = 0  # 오늘 이불값
     # 날짜별(1일째부터) 어부 id -> 그날 밤 사라질 수 (SPEC 9장 빈칸 20, 시드로 미리 정함). 꺼져 있으면 비어 있다
     vanish_plan: list[dict[str, int]] = field(default_factory=list)
+    # 상황 1 실수 소식 (SPEC 10장): 실수가 일어난 밤에 규칙 엔진이 적고, 다음 날 아침 공지·기억 줄이 읽는다.
+    # {"day": 밤의 날짜, "culprit": A, "victim": B, "n": 마릿수, "raw_only": 날생선만이었는지}. 없으면 None
+    mishap_news: dict | None = None
 
     @property
     def temperature(self) -> int | None:

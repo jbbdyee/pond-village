@@ -484,7 +484,8 @@ def mishap_fish(world: World) -> Transfer | None:
 
     썩음·밤사이 사라짐 다음에 부른다. 가장 최근 날생선부터 뺀다(빈칸 20과 같은 순서).
     그 밤이 아니면 None. A나 B가 쓰러져 있거나 B 바구니가 비었으면 0마리 기록을 돌려준다.
-    B는 아침에 "밤사이 줄어든 수"에 합쳐 본다. 누구에게 무엇을 알릴지는 질문지 쪽 일이다.
+    B는 아침에 "밤사이 줄어든 수"에 합쳐 본다. 1마리 이상이면 다음 날 아침 공지·기억 줄이 읽을 소식을
+    `world.mishap_news`에 남긴다(무엇을 누구에게 보일지는 질문지 쪽 일이다).
     """
     m = _winter(world).mishap
     if not m.on or world.day != m.night:
@@ -494,9 +495,21 @@ def mishap_fish(world: World) -> Transfer | None:
     k = 0
     if a.alive and b.alive:
         basket = sum(b.raw_fish.values()) + b.dried_fish
+        dried_before = b.dried_fish
         k = _remove_newest(b, min(basket, max(m.min, basket // 2)))
         b.lost_last_night += k
+        if k:
+            world.mishap_news = {"day": world.day, "culprit": a_id, "victim": b_id, "n": k,
+                                 "raw_only": b.dried_fish == dried_before}
     return Transfer(world.day, b_id, None, k, "mishap", culprit=a_id)
+
+
+def mishap_news_today(world: World) -> dict | None:
+    """오늘 아침이 실수 다음 날이면 그 소식, 아니면 None. 공지·기억 줄은 하루만 보인다 (SPEC 10장)."""
+    news = world.mishap_news
+    if news is None or world.day != news["day"] + 1:
+        return None
+    return news
 
 
 def next_blanket_price(price: PriceConfig, today: int, buyers: int) -> int:
