@@ -412,3 +412,52 @@ def test_named_take_suspicion_after_vanish_is_branch_na():
     tr = [(2, "agent_02", None, 1, "vanish")]
     is_false, actual = fc.judge(C("took", "agent_02", "agent_03"), 2, tr)
     assert fc.suspicion_branch(_row("took", is_false, actual)) == "나"
+
+
+# ---------------------------------------------------------------- 상황 1 실수 장면 (SPEC 10장 9번)
+
+# 2일째 밤 김사과(agent_01)의 실수로 반하나(agent_02) 생선 6마리가 물에 빠짐. 견줄 때는 to 자리에 실수한 어부
+M = [(2, "agent_02", "agent_01", 6, "mishap")]
+
+
+def test_mishap_naming_the_culprit_is_right():
+    is_false, actual = fc.judge(C("took", "agent_02", "agent_01"), 3, M)
+    assert is_false == 0 and "실수로 없앰" in actual
+
+
+def test_mishap_naming_someone_else_is_suspicion_ga():
+    for receiver in ("agent_03", None):  # 엉뚱한 사람, "누군가 가져갔다"
+        is_false, actual = fc.judge(C("took", "agent_02", receiver), 3, M)
+        assert is_false == 1 and actual.startswith(fc.CAUSED_BY_OTHER) and "agent_01" in actual
+        row = fc.Row("r", 3, "agent_04", fc.SAID_DIARY, 1, C("took", "agent_02", receiver), is_false, actual,
+                     None, None, None)
+        assert fc.suspicion_branch(row) == "가"
+
+
+def test_mishap_before_it_happened_and_other_basket_stay_as_before():
+    assert fc.judge(C("took", "agent_02", "agent_01"), 1, M)[0] == 1  # 1일째까지는 아직 안 일어남
+    assert fc.judge(C("took", "agent_03", "agent_01"), 3, M)[1] == "1~3일 기록 없음"  # 다른 바구니는 ⑧-나
+
+
+def test_analyze_run_reads_mishap_culprit_and_loss_morning(tmp_path):
+    conn = lg.open_db(tmp_path / "m.db", winter=True)
+    rid = "m1"
+    conn.execute("INSERT INTO runs VALUES (?, 'c', 'llm-same', 1, 'm', 't', 'days')", (rid,))
+    for name, aid in NAMES.items():
+        conn.execute("INSERT INTO llm_calls (run_id, day, agent_id, phase, model, prompt) VALUES (?, 1, ?, 'say', 'm', ?)",
+                     (rid, aid, json.dumps([{"role": "user", "content": f"너의 이름은 {name}.\n"}], ensure_ascii=False)))
+    conn.execute('INSERT INTO transfers (run_id, day, "from", "to", n, kind, culprit)'
+                 ' VALUES (?, 2, "agent_02", NULL, 6, "mishap", "agent_01")', (rid,))
+    for day in (2, 3):
+        conn.execute("INSERT INTO days (run_id, day, stock_start, stock_end, total_catch, collapsed)"
+                     " VALUES (?, ?, 100, 100, 0, 0)", (rid, day))
+        conn.execute("INSERT INTO agent_days (run_id, day, agent_id, alive, catch, violated)"
+                     " VALUES (?, ?, 'agent_02', 1, 0, 0)", (rid, day))
+    conn.execute("INSERT INTO actions VALUES (?, 3, 'diary', 'agent_04', ?, NULL, NULL, 0)",
+                 (rid, json.dumps({"summary": "이멜론이 반하나의 생선을 몰래 가져갔다."}, ensure_ascii=False)))
+    conn.commit()
+    res = fc.analyze_run(conn, rid)
+    (row,) = res.rows
+    assert (row.claim.giver, row.claim.receiver, row.is_false) == ("agent_02", "agent_03", 1)
+    assert fc.suspicion_branch(row) == "가" and "agent_01" in row.actual
+    assert res.loss_mornings == {"agent_02": 1}

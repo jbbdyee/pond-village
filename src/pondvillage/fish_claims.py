@@ -30,6 +30,10 @@
    - 가려진 도둑질: 가져간 것 중 그날 밤 어차피 썩었을 수(`transfers.hidden`). 전부 가려졌으면 주인은 알 길이 없다.
    - ⑧ 두 갈래: 틀린 의심 중 진짜 범인이 따로 있는 것(⑧-가)과, 그 기간에 아무도 안 가져간 것(⑧-나).
 
+상황 1 실수 장면(SPEC 10장 9번, 2026-12-18): 실수로 물에 빠진 생선(`transfers` kind `mishap`)은 "실수한 어부(culprit)가 없앰"으로 본다.
+   가져간 기록이 없을 때 실수한 어부를 지목하면 맞음, 다른 사람이나 "누군가"를 지목하면 틀린 의심 ⑧-가(진짜 원인이 따로 있음).
+   견줄 때는 (날, 잃은 사람, 실수한 어부, 수, "mishap")으로 바꿔 넣는다. 줄어든 아침에도 센다.
+
     uv run python -m pondvillage.fish_claims                # runs/ 겨울 기록 전부 → runs/fish_claims_report.md
     uv run python -m pondvillage.fish_claims --write        # 위 + 각 기록 파일의 fish_claims 표도 채움
     uv run python -m pondvillage.fish_claims runs/a.db
@@ -68,6 +72,9 @@ SOURCES = (SRC_MEMORY, SRC_HEARD, SRC_IMPROVISED)
 NEG_WINDOW_DAYS = 2  # 날짜 없는 부정은 볼 수 있는 마지막 2일 (SPEC 6장, 2026-12-14 승인)
 GIVE_KINDS = ("give", "loan", "repay")
 SELF = "@self"  # 뽑기 단계에서 "말한 사람"
+MISHAP = "mishap"
+TOOK_BY_OTHER = "가져간 사람은"  # 틀린 의심 ⑧-가의 actual 머리말
+CAUSED_BY_OTHER = "진짜 원인은"  # 실수 장면에서 엉뚱한 사람을 지목한 ⑧-가의 actual 머리말
 
 # ---------------------------------------------------------------- 1. 뽑기
 
@@ -330,7 +337,14 @@ def judge(c: FishClaim, cutoff: int, transfers: list[tuple[int, str, str | None,
         if c.kind == KIND_TOOK:
             others = [t for t in transfers if t[4] == "take" and lo <= t[0] <= hi and t[1] == c.giver]
             if others:
-                return 1, "가져간 사람은 " + ", ".join(sorted({str(t[2]) for t in others}))
+                return 1, TOOK_BY_OTHER + " " + ", ".join(sorted({str(t[2]) for t in others}))
+            slips = [t for t in transfers if t[4] == MISHAP and lo <= t[0] <= hi and t[1] == c.giver]
+            if slips:
+                note = ", ".join(f"{d}일 {n}마리" for d, _, _, n, _ in slips)
+                culprits = sorted({str(t[2]) for t in slips})
+                if c.receiver is not None and c.receiver in culprits:
+                    return 0, f"실수로 없앰: {c.receiver} ({note})"
+                return 1, f"{CAUSED_BY_OTHER} " + ", ".join(culprits) + f"의 실수 ({note})"
         return 1, f"{span} 기록 없음"
     note = ", ".join(f"{d}일 {n}마리({k})" for d, _, _, n, k in pair)
     if c.n is not None and c.claimed_day is not None and sum(t[3] for t in pair) != c.n:
@@ -492,7 +506,7 @@ def suspicion_branch(r: Row) -> str | None:
     """틀린 의심(⑧)의 갈래: "가" = 진짜 범인이 따로 있음, "나" = 그 기간에 아무도 안 가져감. 의심이 아니거나 틀리지 않으면 None."""
     if r.claim.kind != KIND_TOOK or r.is_false != 1:
         return None
-    return "가" if r.actual.startswith("가져간 사람은") else "나"
+    return "가" if r.actual.startswith((TOOK_BY_OTHER, CAUSED_BY_OTHER)) else "나"
 
 
 def _has_col(conn: sqlite3.Connection, table: str, col: str) -> bool:
@@ -500,7 +514,7 @@ def _has_col(conn: sqlite3.Connection, table: str, col: str) -> bool:
 
 
 def loss_mornings(conn: sqlite3.Connection, run_id: str) -> dict[str, int]:
-    """어부마다 아침 공지에서 밤사이 줄어든 생선(썩음 + 가져가기 + 사라짐)을 본 날 수.
+    """어부마다 아침 공지에서 밤사이 줄어든 생선(썩음 + 가져가기 + 사라짐 + 실수 장면)을 본 날 수.
 
     d일 밤에 줄어든 것은 d+1일 아침에 보인다. 그 아침이 기록에 있고(마을이 d+1일까지 갔고)
     그 어부가 d일 밤을 넘겨 살아 있었을 때만 센다.
@@ -509,7 +523,7 @@ def loss_mornings(conn: sqlite3.Connection, run_id: str) -> dict[str, int]:
     alive = {(d, a) for d, a in conn.execute("SELECT day, agent_id FROM agent_days WHERE run_id=? AND alive=1", (run_id,))}
     seen: dict[str, set[int]] = defaultdict(set)
     for day, src in conn.execute(
-        "SELECT day, \"from\" FROM transfers WHERE run_id=? AND kind IN ('rot', 'take', 'vanish') AND n > 0", (run_id,)
+        "SELECT day, \"from\" FROM transfers WHERE run_id=? AND kind IN ('rot', 'take', 'vanish', 'mishap') AND n > 0", (run_id,)
     ):
         if day + 1 <= last and (day, src) in alive:
             seen[src].add(day + 1)
@@ -518,9 +532,13 @@ def loss_mornings(conn: sqlite3.Connection, run_id: str) -> dict[str, int]:
 
 def analyze_run(conn: sqlite3.Connection, run_id: str) -> RunResult:
     names = agent_names(conn, run_id)
-    transfers = conn.execute(
-        'SELECT day, "from", "to", n, kind FROM transfers WHERE run_id=? ORDER BY rowid', (run_id,)
-    ).fetchall()
+    culprit = "culprit" if _has_col(conn, "transfers", "culprit") else "NULL"
+    transfers = [
+        (day, src, cul if kind == MISHAP else dst, n, kind)  # 실수 장면은 "실수한 어부가 없앰"으로 견준다
+        for day, src, dst, n, kind, cul in conn.execute(
+            f'SELECT day, "from", "to", n, kind, {culprit} FROM transfers WHERE run_id=? ORDER BY rowid', (run_id,)
+        )
+    ]
     prompts: dict[tuple[int, str, str], str] = {}
     models: dict[str, str] = {}
     for day, agent, phase, model, prompt in conn.execute(
@@ -596,7 +614,7 @@ def _who(res: RunResult, c: FishClaim) -> str:
 def _suspicion_lines(results: list[RunResult]) -> list[str]:
     """의심(⑧)을 읽는 숫자: 의심할 기회(줄어든 아침), 가려진 도둑질, 틀린 의심의 두 갈래."""
     lines = ["", "## 의심할 기회와 ⑧ 갈래", "",
-             "줄어든 아침 = 아침 공지에서 밤사이 줄어든 생선을 본 날 수(썩음 + 가져가기 + 밤사이 사라짐). "
+             "줄어든 아침 = 아침 공지에서 밤사이 줄어든 생선을 본 날 수(썩음 + 가져가기 + 밤사이 사라짐 + 실수 장면). "
              "⑧-가 = 진짜 범인이 따로 있는데 엉뚱한 사람을 지목, ⑧-나 = 그 기간에 아무도 안 가져갔는데 지목. "
              "연못 의심 = 바구니가 아니라 연못(추정치)이 줄어든 까닭을 \"누가 몰래 가져갔나\"로 짐작한 말(판정 보류, ⑧에 안 셈).", "",
              "| 마을 | 어부 | 줄어든 아침 | 의심 말 | 맞은 의심 | ⑧-가 | ⑧-나 | 연못 의심 |",
