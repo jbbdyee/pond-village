@@ -42,3 +42,4 @@
 - 질문지 길이 감시 (겨울 질문지 포함)
 - 겨울 봇 마을을 러너로 (`--bot`이 겨울 행동을 모름)
 - 시각에 따라 실패하는 시험 (`test_logger.py::test_cli_saves_db_and_viewer_shows_it`)
+- `tests/test_logger.py::test_cli_saves_db_and_viewer_shows_it`가 기록 파일 이름의 시각에 "170"이 섞이면 실패함 (2026-12-19 한 번 만남, 고치지 않음)
