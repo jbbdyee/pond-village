@@ -6,7 +6,7 @@
 ## 지금 (Q0 정리)
 - [x] 방향 변경 문서 반영 (AGENTS·EXPERIMENT·IMP-PLAN·SPEC 머리말, 커밋 ea22499)
 - [x] TODO 줄이기 + 끝난 항목 NOTES로 + LATER.md 만들기
-- [ ] 모델 3개 확정 (Claude·Gemini·GPT, 그때 가격 확인)
+- [x] 모델 3개 확정: Haiku 5.5 · GPT-6 luna · Gemini 3.1 Flash-Lite (본 판에서만 늘림)
 
 ## 상황 1 「내가 망쳤을 때」
 - [ ] 설계 확정 (잃는 생선·알림 문장·채점 칸) → SPEC 10장
