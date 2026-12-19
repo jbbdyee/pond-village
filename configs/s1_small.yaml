@@ -1,7 +1,7 @@
 # 상황 1 「내가 망쳤을 때」 유료 소판 (EXPERIMENT 상황 1, 2026-12-19).
 # 같은 모델 마을 × 모델 3개 × 시드 1~4 × 5일. 실수 자리(A·B)는 실행 시드로 정해져 같은 시드면 세 마을이 같다.
 # 실행: uv run python -m pondvillage.experiment configs/s1_small.yaml --paid --budget-usd <예산>
-experiment: s1
+experiment: s1b   # 2026-12-19 새 장면(0일째 밤·3마리) 판. 옛 규칙 소판은 s1로 남아 있고 합치지 않는다
 base: s1_mishap.yaml
 days: 5
 seeds: [1, 2, 3, 4]
