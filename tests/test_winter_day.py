@@ -400,7 +400,7 @@ def test_log_keeps_who_caused_the_mishap(tmp_path):
     world, result, caller, conn = run_fake(tmp_path, days=1, raw=raw)
     rows = conn.execute("SELECT \"from\", \"to\", n, culprit FROM transfers WHERE kind = 'mishap'").fetchall()
     assert len(rows) == 1 and rows[0][0] == "agent_02" and rows[0][1] is None and rows[0][3] == "agent_01"
-    # 반하나는 1일째 빌려줌 2·가져가기 당함 1·먹기 1 뒤 바구니에 1마리 → 최소 2여도 있는 만큼만
+    # 반하나는 1일째 빌려줌 2·가져가기 당함 1·먹기 1 뒤 바구니에 1마리 → 3마리여도 있는 만큼만
     assert rows[0][2] == 1 and sum(world.get_agent("agent_02").raw_fish.values()) == 0
     others = conn.execute("SELECT COUNT(*) FROM transfers WHERE kind != 'mishap' AND culprit IS NOT NULL").fetchone()
     assert others == (0,)
@@ -494,3 +494,19 @@ def test_winter_talk_day_without_talk_order_rng_stops():
         assert "talk_rng" in str(e)
     else:
         raise AssertionError("talk_rng 없이 겨울 대화 마을이 돌았다")
+
+
+def test_night_zero_mishap_is_logged_as_day_zero_and_told_on_day_one(tmp_path):
+    """SPEC 10장 2 (2026-12-19): 0일째 밤 실수는 transfers에 day 0으로 남고, 소식은 1일째 아침에만 보인다.
+    시드 1: A = 김사과(agent_01), B = 반하나(agent_02). 바구니가 모두 5마리일 때라 3마리가 사라진다."""
+    raw = winter_raw()
+    raw["winter"]["mishap"] = {"night": 0, "n": 3}
+    world, result, caller, conn = run_fake(tmp_path, days=2, raw=raw)
+    rows = conn.execute('SELECT day, "from", n, culprit FROM transfers WHERE kind = \'mishap\'').fetchall()
+    assert rows == [(0, "agent_02", 3, "agent_01")]
+    news = "어젯밤 반하나의 바구니에서 생선 3마리가 사라졌다."
+    secret = "어젯밤 네가 부두에서 발을 헛디뎌 반하나의 바구니가 엎어졌고, 날생선 3마리가 물에 빠져 사라졌다."
+    for i in IDS:
+        assert news in caller.user(1, i, "say") and news not in caller.user(2, i, "say")
+        assert (secret in caller.user(1, i, "say")) == (i == "agent_01")
+    conn.close()

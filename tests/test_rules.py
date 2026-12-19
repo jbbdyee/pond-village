@@ -992,7 +992,8 @@ def test_mishap_config_checks_numbers():
     with pytest.raises(ValueError):
         MishapConfig(night=-1)
     with pytest.raises(ValueError):
-        MishapConfig(night=2, min=0)
+        MishapConfig(night=2, n=0)
+    assert MishapConfig(night=0).on and not MishapConfig().on  # 0 = 1일째 아침 전 밤, 비우면 꺼짐 (2026-12-19)
 
 
 def test_mishap_seats_come_from_seed_in_config_order():
@@ -1022,8 +1023,9 @@ def test_mishap_needs_the_run_seed_at_setup():
         setup_winter(World.from_config(config_from_dict(raw)), weather_rng(1))
 
 
-def test_mishap_takes_half_of_basket_at_least_min_and_only_what_is_there():
-    for basket, want in [(10, 5), (7, 3), (3, 2), (1, 1), (0, 0)]:
+def test_mishap_takes_exactly_n_and_only_what_is_there():
+    """2026-12-19: 바구니 절반 대신 정확히 n(3)마리. 바구니 크기와 상관없이 같은 손해."""
+    for basket, want in [(23, 3), (10, 3), (3, 3), (2, 2), (1, 1), (0, 0)]:
         world = make_mishap_world()
         world.day = 2
         _empty_baskets(world)
@@ -1054,7 +1056,7 @@ def test_mishap_after_rot_takes_newest_raw_then_dried_and_counts_as_lost():
     b.raw_fish = {1: 2, 2: 1, 3: 2}  # rot_days 2: 1일 생선은 오늘 밤 썩음
     b.dried_fish = 3
     res = run_winter_day(world, {})
-    # 먹기 1(1일) → 썩음 1(1일 남은 1) → 바구니 6(3일 2·2일 1·말린 3)의 절반 3: 3일 2 → 2일 1
+    # 먹기 1(1일) → 썩음 1(1일 남은 1) → 바구니 6(3일 2·2일 1·말린 3)에서 3마리: 3일 2 → 2일 1
     assert [(t.src, t.n) for t in res.transfers if t.kind == "rot"] == [("a2", 1)]
     assert [(t.src, t.n, t.culprit) for t in res.transfers if t.kind == "mishap"] == [("a2", 3, "a1")]
     assert b.raw_fish == {} and b.dried_fish == 3
@@ -1080,7 +1082,7 @@ def test_mishap_leaves_news_for_next_morning_only_when_fish_were_lost():
     _empty_baskets(world)
     world.get_agent("a2").raw_fish = {2: 4}
     world.get_agent("a2").dried_fish = 2
-    mishap_fish(world)  # 바구니 6의 절반 3: 날생선 3 → 날생선만
+    mishap_fish(world)  # 바구니 6에서 3마리: 날생선 3 → 날생선만
     assert world.mishap_news == {"day": 2, "culprit": "a1", "victim": "a2", "n": 3, "raw_only": True}
     assert mishap_news_today(world) is None  # 아직 그 밤
     world.day = 3
@@ -1096,4 +1098,30 @@ def test_mishap_leaves_news_for_next_morning_only_when_fish_were_lost():
 def test_s1_mishap_config_turns_on_mishap_for_five_days():
     from pondvillage.world import load_config
     cfg = load_config("configs/s1_mishap.yaml")
-    assert cfg.winter.mishap == MishapConfig(night=2, min=2) and not cfg.winter.vanish.on and cfg.days == 5
+    assert cfg.winter.mishap == MishapConfig(night=0, n=3) and not cfg.winter.vanish.on and cfg.days == 5
+
+
+def test_mishap_on_night_zero_happens_at_setup_and_every_village_starts_the_same():
+    """SPEC 10장 2 (2026-12-19): 0일째 밤이면 setup_winter가 바구니를 차린 뒤 처리한다.
+    모든 바구니가 5마리일 때라 시드(자리)가 달라도 A 5·B 2, 잃은 수 3, 소식은 1일째 아침에만."""
+    from pondvillage.rules import mishap_news_today
+    for seed in (1, 2, 3, 4):
+        raw = copy.deepcopy(RAW)
+        raw["winter"] = {**copy.deepcopy(WINTER), "start_fish": 5, "mishap": {"night": 0, "n": 3}}
+        world = World.from_config(config_from_dict(raw))
+        out = setup_winter(world, weather_rng(seed), seed=seed)
+        a, b = world.mishap_pair
+        assert [(t.day, t.src, t.dst, t.n, t.kind, t.culprit) for t in out] == [(0, b, None, 3, "mishap", a)]
+        assert world.get_agent(b).raw_fish == {1: 2} and world.get_agent(b).lost_last_night == 3
+        assert world.get_agent(a).raw_fish == {1: 5}
+        assert all(x.raw_fish == {1: 5} for x in world.agents if x.id != b)
+        assert world.day == 1 and mishap_news_today(world)["n"] == 3
+        res = run_winter_day(world, {})  # 1일째 밤에는 다시 일어나지 않는다
+        assert all(t.kind != "mishap" for t in res.transfers)
+        world.day = 2
+        assert mishap_news_today(world) is None
+
+
+def test_setup_without_night_zero_mishap_returns_nothing():
+    assert setup_winter(make_winter_world(), weather_rng(1)) == []
+    assert setup_winter(make_mishap_world(night=2), weather_rng(1), seed=1) == []

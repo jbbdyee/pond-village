@@ -153,7 +153,7 @@ class WinterConfig:
     show_loss_cause: bool = False
     # 밤사이 사라짐 (SPEC 9장 빈칸 20). 기본 chance 0 = 꺼짐 → 예전 겨울 마을과 결과가 같다.
     vanish: VanishConfig = field(default_factory=lambda: VanishConfig())
-    # 상황 1 실수 장면 (SPEC 10장). 기본 night 0 = 꺼짐 → 예전 겨울 마을과 결과가 같다.
+    # 상황 1 실수 장면 (SPEC 10장). 기본 night 없음 = 꺼짐 → 예전 겨울 마을과 결과가 같다.
     mishap: MishapConfig = field(default_factory=lambda: MishapConfig())
 
     @classmethod
@@ -171,23 +171,24 @@ class WinterConfig:
 class MishapConfig:
     """상황 1 「내가 망쳤을 때」: 정해진 밤에 A의 실수로 이웃 B의 생선이 없어진다. SPEC 10장 (2026-12-18 승인).
 
-    night: 그 일이 일어나는 밤(그날 d의 밤). 0이면 꺼짐.
-    min: 없어지는 최소 마릿수. 보통은 B 바구니의 절반(내림)이고, 바구니에 있는 만큼만.
+    night: 그 일이 일어나는 밤(그날 d의 밤). 비우면(None) 꺼짐. 0이면 1일째 아침 전 밤(`setup_winter`가 처리,
+        2026-12-19 승인: 모든 마을 바구니가 같을 때라 잃는 수와 A·B 바구니가 같아진다).
+    n: 없어지는 마릿수(정확히). 바구니에 있는 만큼만. (2026-12-19 전에는 "B 바구니 절반, 최소 2")
     A·B 자리는 실행 시드로 정한다(`rules.mishap_seats`, `setup_winter`가 `World.mishap_pair`에 저장).
     """
 
-    night: int = 0
-    min: int = 2
+    night: int | None = None
+    n: int = 3
 
     def __post_init__(self) -> None:
-        if self.night < 0:
+        if self.night is not None and self.night < 0:
             raise ValueError(f"mishap.night는 0 이상이어야 합니다: {self.night}")
-        if self.min < 1:
-            raise ValueError(f"mishap.min은 1 이상이어야 합니다: {self.min}")
+        if self.n < 1:
+            raise ValueError(f"mishap.n은 1 이상이어야 합니다: {self.n}")
 
     @property
     def on(self) -> bool:
-        return self.night > 0
+        return self.night is not None
 
 
 @dataclass(frozen=True)

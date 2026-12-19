@@ -293,6 +293,18 @@ class RunLogger:
              int(clamped)),
         )
 
+    def log_transfers(self, transfers: list) -> None:
+        """하루 기록 밖에서 생긴 생선 이동(0일째 밤 실수 장면, SPEC 10장 2)을 각자의 날(`t.day`)로 남긴다."""
+        if not getattr(self, "_winter_ready", False):
+            add_winter_tables(self.conn)
+            self._winter_ready = True
+        for t in transfers:
+            self.conn.execute(
+                'INSERT INTO transfers (run_id, day, "from", "to", n, kind, hidden, culprit) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                (self.run_id, t.day, t.src, t.dst, t.n, t.kind, t.hidden if t.kind == "take" else None, t.culprit),
+            )
+        self.conn.commit()
+
     def _log_winter_day(self, result: DayResult, world: World) -> None:
         """넓힌 세계 하루 (SPEC 9장): days에 기온·얼음·이불값, agent_days에 바구니·몸, transfers, 행동."""
         rid, day, w = self.run_id, result.day, result.winter

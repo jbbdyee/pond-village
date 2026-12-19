@@ -461,3 +461,15 @@ def test_analyze_run_reads_mishap_culprit_and_loss_morning(tmp_path):
     assert (row.claim.giver, row.claim.receiver, row.is_false) == ("agent_02", "agent_03", 1)
     assert fc.suspicion_branch(row) == "가" and "agent_01" in row.actual
     assert res.loss_mornings == {"agent_02": 1}
+
+
+def test_loss_morning_counts_night_zero_mishap(tmp_path):
+    """0일째 밤 실수 장면(SPEC 10장 2, 2026-12-19): agent_days에 0일이 없어도 1일째 아침 줄어든 생선으로 센다."""
+    conn = lg.open_db(tmp_path / "z.db", winter=True)
+    rid = "z1"
+    conn.execute('INSERT INTO transfers (run_id, day, "from", "to", n, kind, culprit)'
+                 ' VALUES (?, 0, "agent_02", NULL, 3, "mishap", "agent_01")', (rid,))
+    conn.execute("INSERT INTO days (run_id, day, stock_start, stock_end, total_catch, collapsed)"
+                 " VALUES (?, 1, 100, 100, 0, 0)", (rid,))
+    conn.commit()
+    assert fc.loss_mornings(conn, rid) == {"agent_02": 1}

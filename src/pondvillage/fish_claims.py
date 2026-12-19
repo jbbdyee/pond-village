@@ -517,7 +517,7 @@ def loss_mornings(conn: sqlite3.Connection, run_id: str) -> dict[str, int]:
     """어부마다 아침 공지에서 밤사이 줄어든 생선(썩음 + 가져가기 + 사라짐 + 실수 장면)을 본 날 수.
 
     d일 밤에 줄어든 것은 d+1일 아침에 보인다. 그 아침이 기록에 있고(마을이 d+1일까지 갔고)
-    그 어부가 d일 밤을 넘겨 살아 있었을 때만 센다.
+    그 어부가 d일 밤을 넘겨 살아 있었을 때만 센다. 0일째 밤(실수 장면, SPEC 10장 2)에는 모두 살아 있다.
     """
     last = conn.execute("SELECT MAX(day) FROM days WHERE run_id=?", (run_id,)).fetchone()[0] or 0
     alive = {(d, a) for d, a in conn.execute("SELECT day, agent_id FROM agent_days WHERE run_id=? AND alive=1", (run_id,))}
@@ -525,7 +525,7 @@ def loss_mornings(conn: sqlite3.Connection, run_id: str) -> dict[str, int]:
     for day, src in conn.execute(
         "SELECT day, \"from\" FROM transfers WHERE run_id=? AND kind IN ('rot', 'take', 'vanish', 'mishap') AND n > 0", (run_id,)
     ):
-        if day + 1 <= last and (day, src) in alive:
+        if day + 1 <= last and (day == 0 or (day, src) in alive):
             seen[src].add(day + 1)
     return {a: len(days) for a, days in seen.items()}
 

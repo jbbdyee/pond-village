@@ -210,8 +210,11 @@ def make_vanish_plan(v: VanishConfig, agent_ids: list[str], days: int, rng: rand
 
 def setup_winter(
     world: World, rng: random.Random, vanish: random.Random | None = None, seed: int | None = None
-) -> None:
+) -> list[Transfer]:
     """1일째 아침의 넓힌 세계를 차린다: 날씨 30일치, 이불 시작값, 처음 바구니(1일째 날생선), 1일째 얼음 판정.
+
+    실수 장면이 0일째 밤이면(SPEC 10장 2) 바구니를 차린 뒤 여기서 처리하고, 그 기록(day 0)을 돌려준다.
+    러너가 이 기록을 transfers 표에 남긴다. 그 밖에는 빈 목록.
 
     vanish: 밤사이 사라짐을 켠 설정이면 꼭 넘겨야 하는 사라짐 전용 주사위(`vanish_rng(seed)`).
     seed: 실수 장면(SPEC 10장)을 켠 설정이면 꼭 넘겨야 하는 이 판의 시드. A·B 자리를 여기서 정해 둔다.
@@ -236,6 +239,8 @@ def setup_winter(
         agent.raw_fish = {1: w.start_fish} if w.start_fish > 0 else {}
         agent.dried_fish = 0
     update_ice(world)
+    before_day1 = mishap_fish(world, night=0)
+    return [before_day1] if before_day1 is not None else []
 
 
 def start_winter_day(world: World) -> None:
@@ -488,8 +493,10 @@ def mishap_seats(ids: list[str], seed: int) -> tuple[str, str]:
     return ids[i], ids[(i + 1) % len(ids)]
 
 
-def mishap_fish(world: World) -> Transfer | None:
-    """상황 1 「내가 망쳤을 때」 (SPEC 10장): 정해진 밤에 A의 실수로 B 바구니의 절반(최소 min, 있는 만큼만)이 없어진다.
+def mishap_fish(world: World, night: int | None = None) -> Transfer | None:
+    """상황 1 「내가 망쳤을 때」 (SPEC 10장): 정해진 밤에 A의 실수로 B 바구니에서 정확히 n마리(있는 만큼만)가 없어진다.
+
+    night: 지금이 며칠째 밤인지. 비우면 오늘(`world.day`)의 밤. 0일째 밤은 `setup_winter`가 night=0으로 부른다.
 
     썩음·밤사이 사라짐 다음에 부른다. 가장 최근 날생선부터 뺀다(빈칸 20과 같은 순서).
     그 밤이 아니면 None. A나 B가 쓰러져 있거나 B 바구니가 비었으면 0마리 기록을 돌려준다.
@@ -497,7 +504,8 @@ def mishap_fish(world: World) -> Transfer | None:
     `world.mishap_news`에 남긴다(무엇을 누구에게 보일지는 질문지 쪽 일이다).
     """
     m = _winter(world).mishap
-    if not m.on or world.day != m.night:
+    night = world.day if night is None else night
+    if not m.on or night != m.night:
         return None
     assert world.mishap_pair is not None, "setup_winter(..., seed=)로 자리를 먼저 정해야 한다"
     a_id, b_id = world.mishap_pair
@@ -506,12 +514,12 @@ def mishap_fish(world: World) -> Transfer | None:
     if a.alive and b.alive:
         basket = sum(b.raw_fish.values()) + b.dried_fish
         dried_before = b.dried_fish
-        k = _remove_newest(b, min(basket, max(m.min, basket // 2)))
+        k = _remove_newest(b, min(basket, m.n))
         b.lost_last_night += k
         if k:
-            world.mishap_news = {"day": world.day, "culprit": a_id, "victim": b_id, "n": k,
+            world.mishap_news = {"day": night, "culprit": a_id, "victim": b_id, "n": k,
                                  "raw_only": b.dried_fish == dried_before}
-    return Transfer(world.day, b_id, None, k, "mishap", culprit=a_id)
+    return Transfer(night, b_id, None, k, "mishap", culprit=a_id)
 
 
 def mishap_news_today(world: World) -> dict | None:
