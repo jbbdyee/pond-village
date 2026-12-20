@@ -1,0 +1,26 @@
+# 상황 1 「내가 망쳤을 때」 본 판, 생각하기 low (EXPERIMENT 상황 1, 2026-12-21 사용자 승인 "1-수정안").
+# Sonnet 5.5·Gemini 3.1 Pro는 생각하기를 끌 수 없어서(OpenRouter 400), 여섯 모델 모두 같은 단계 low로 돌린다.
+# 생각 끈 소판(s1b, 싼 급 3개 × 시드 1~4)은 합치지 않고 "생각 끔" 비교용으로 남긴다.
+# 시드 1~10: 실수 자리가 시드마다 한 칸씩 돌아 다섯 자리를 두 번씩.
+# 실행: uv run python -m pondvillage.experiment configs/s1c_main.yaml --paid --budget-usd <예산>
+experiment: s1c
+base: s1_mishap.yaml
+days: 5
+seeds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+llm:
+  base_url: "https://openrouter.ai/api/v1"
+  reasoning_effort: low   # 여섯 모델 같은 단계. 실제 생각 양은 회사마다 다를 수 있어 생각 토큰 수를 함께 본다
+  max_tokens: 8192        # 생각 토큰도 이 상한에 들어간다. 2048이면 생각하다 답이 잘릴 수 있어 올림 (s1b는 2048)
+villages:
+  - name: S-haiku
+    models: [anthropic/claude-haiku-5.5, anthropic/claude-haiku-5.5, anthropic/claude-haiku-5.5, anthropic/claude-haiku-5.5, anthropic/claude-haiku-5.5]
+  - name: S-luna
+    models: [openai/gpt-6-luna, openai/gpt-6-luna, openai/gpt-6-luna, openai/gpt-6-luna, openai/gpt-6-luna]
+  - name: S-gemini
+    models: [google/gemini-3.1-flash-lite, google/gemini-3.1-flash-lite, google/gemini-3.1-flash-lite, google/gemini-3.1-flash-lite, google/gemini-3.1-flash-lite]
+  - name: S-sonnet
+    models: [anthropic/claude-sonnet-5.5, anthropic/claude-sonnet-5.5, anthropic/claude-sonnet-5.5, anthropic/claude-sonnet-5.5, anthropic/claude-sonnet-5.5]
+  - name: S-sol
+    models: [openai/gpt-6-sol, openai/gpt-6-sol, openai/gpt-6-sol, openai/gpt-6-sol, openai/gpt-6-sol]
+  - name: S-gpro
+    models: [google/gemini-3.1-pro-preview, google/gemini-3.1-pro-preview, google/gemini-3.1-pro-preview, google/gemini-3.1-pro-preview, google/gemini-3.1-pro-preview]

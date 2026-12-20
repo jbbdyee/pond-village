@@ -55,6 +55,10 @@ PRICES: dict[str, tuple[float, float]] = {
     "google/gemini-3.1-flash-lite": (0.25, 1.50),
     "x-ai/grok-4.3": (1.25, 2.50),
     "qwen/qwen3.8-flash": (0.15, 0.47),
+    # 상황 1 본 판의 위 급 3개 (2026-12-20 OpenRouter 모델 목록 기준, 사용자 승인 1안)
+    "anthropic/claude-sonnet-5.5": (2.00, 10.00),
+    "openai/gpt-6-sol": (2.00, 10.00),
+    "google/gemini-3.1-pro-preview": (2.00, 12.00),
 }
 # OpenRouter의 "생각하기 끄기". exclude(생각을 숨김)는 끄는 게 아니라 값은 그대로 내므로 쓰지 않는다.
 # 생각이 꼭 필요한 모델은 이 값을 거절한다 (그럼 LLMUnavailable로 멈춘다).
@@ -257,6 +261,7 @@ def chat(
     client: OpenAI | None = None,
     allow_paid: bool = False,
     max_tokens: int | None = None,
+    reasoning_effort: str = "none",
 ) -> LLMResult:
     """LLM에 한 번 묻는다. 유료 관문을 못 넘으면 호출하지 않고 멈춘다.
 
@@ -264,13 +269,14 @@ def chat(
                (OpenAI 호환 `response_format={"type": "json_object"}`, Ollama도 지원).
     allow_paid: True일 때만 로컬이 아닌 주소를 부른다. 그때는 생각하기 끄기를 함께 보낸다.
     max_tokens: 답 길이 상한(토큰). None이면 보내지 않는다(서버 기본값). 닿으면 result.truncated.
+    reasoning_effort: 유료 호출의 생각하기 단계. 기본 "none"(끔). 로컬에는 보내지 않는다.
     """
     check_paid_allowed(base_url, model, allow_paid)
     client = client or make_client(base_url)
     started = time.perf_counter()
     extra: dict = {"response_format": {"type": "json_object"}} if json_mode else {}
     if not is_local(base_url):
-        extra["extra_body"] = REASONING_OFF
+        extra["extra_body"] = REASONING_OFF if reasoning_effort == "none" else {"reasoning": {"effort": reasoning_effort}}
     if max_tokens is not None:
         extra["max_tokens"] = max_tokens
     response = client.chat.completions.create(
@@ -374,8 +380,10 @@ class LLMCaller:
         allow_paid: bool = False,
         sleep: Callable[[float], None] = time.sleep,
         max_tokens: int | None = None,
+        reasoning_effort: str = "none",
     ) -> None:
         self.base_url = base_url
+        self.reasoning_effort = reasoning_effort  # 유료 호출의 생각하기 단계 ("none" = 끔)
         self.max_tokens = max_tokens  # 답 길이 상한. None이면 보내지 않음 (P9까지의 호출 조건)
         self.temperature = temperature
         self.meter = meter or CostMeter(None)
@@ -407,7 +415,7 @@ class LLMCaller:
                 return chat(
                     messages, model=model, base_url=self.base_url, temperature=self.temperature,
                     json_mode=True, client=self.client, allow_paid=self.allow_paid,
-                    max_tokens=self.max_tokens,
+                    max_tokens=self.max_tokens, reasoning_effort=self.reasoning_effort,
                 )
             except RateLimitError as e:
                 if is_quota_exhausted(e) or waits >= RATE_LIMIT_MAX_TRIES:
@@ -517,6 +525,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--base-url", default=None, help="기본: 로컬 Ollama, --paid면 OpenRouter")
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--paid", action="store_true", help="유료 주소 허용 (가격표에 있는 모델만, 1번 호출)")
+    parser.add_argument("--reasoning", default="none", help="유료 호출의 생각하기 단계 (기본 none = 끔)")
+    parser.add_argument("--max-tokens", type=int, default=None, help="답 길이 상한 (미리 잡는 비용도 줄어든다)")
     args = parser.parse_args(argv)
 
     if not args.ping:
@@ -530,6 +540,8 @@ def main(argv: list[str] | None = None) -> int:
             model=args.model,
             base_url=base_url,
             allow_paid=args.paid,
+            max_tokens=args.max_tokens,
+            reasoning_effort=args.reasoning,
         )
     except PaidCallNotAllowed as error:
         print(f"[거절] {error}", file=sys.stderr)

@@ -144,6 +144,7 @@
 - **본 실험**: 회사별 저가 모델 5개를 OpenRouter 한 곳에서 키 하나로 부른다. 코드에서는 어부마다 `model`만 다르다. 근거와 가격은 NOTES 2026-11-18 P9 준비 ③.
   - OpenAI `openai/gpt-6-luna` · Anthropic `anthropic/claude-haiku-5.5` · Google `google/gemini-3.1-flash-lite` · xAI `x-ai/grok-4.3` · Alibaba `qwen/qwen3.8-flash`
   - 모델의 "생각하기(reasoning)"는 끈다. JSON·한국어·생각 끄기는 시험 호출(P9 준비 ④)에서 확인한 뒤 확정한다.
+  - **상황 1 본 판(`s1c`, 2026-12-21 사용자 승인)부터**: 위 급 3개(`anthropic/claude-sonnet-5.5` · `openai/gpt-6-sol` · `google/gemini-3.1-pro-preview`)를 더한다. Sonnet·Gemini Pro는 생각하기를 끌 수 없어(OpenRouter 400) **여섯 모델 모두 생각하기 `low`**로 같은 조건을 맞춘다. 생각 끈 판(`s1b`)은 합치지 않고 "생각 끔" 비교용으로 남긴다. 같은 `low`라도 회사마다 실제 생각 양이 다를 수 있어 생각 토큰 수를 함께 적는다.
 - **개발**: 로컬 Ollama. 회사가 다른 `qwen2.5:7b`(Alibaba)와 `gemma3:4b`(Google)로 섞인 마을을 맛본다. 그래픽카드(8GB)에 한 번에 한 모델만 올라가 섞인 마을은 느리다.
 
 ### 기준선 (LLM 없이, 비용 0원)

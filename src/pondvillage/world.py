@@ -223,6 +223,9 @@ class LLMConfig:
     persona_enabled: bool = False  # False면 이름만 준다 (1단계 모델 마을, SPEC 2장)
     cost_cap_usd: float | None = None  # 실행 1회 비용 상한. 넘으면 즉시 멈춘다
     max_tokens: int | None = None  # 답 길이 상한(토큰). None이면 보내지 않음 (P9까지). 겨울 설정은 2048
+    # 유료 호출의 생각하기 단계 (OpenRouter reasoning.effort). "none" = 끔, s1c까지의 모든 유료 판.
+    # 2026-12-21 상황 1 본 판(s1c)에서 "low" (Sonnet 5.5·Gemini 3.1 Pro가 끌 수 없어 여섯 모델 모두 같은 단계로)
+    reasoning_effort: str = "none"
 
 
 @dataclass(frozen=True)
@@ -243,6 +246,10 @@ class Config:
         if self.llm is None:
             raise ConfigError("설정 파일에 llm 항목이 없습니다")
         return agent.model or self.llm.model
+
+
+# OpenRouter가 받는 생각하기 단계 (낮은 것부터)
+REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high")
 
 
 class ConfigError(ValueError):
@@ -279,6 +286,9 @@ def config_from_dict(raw: dict) -> Config:
         raise ConfigError(f"어부 id가 겹칩니다: {ids}")
     if not ids:
         raise ConfigError("어부가 한 명도 없습니다")
+    if config.llm is not None and config.llm.reasoning_effort not in REASONING_EFFORTS:
+        raise ConfigError(f"llm.reasoning_effort는 {', '.join(REASONING_EFFORTS)} 중 하나여야 합니다: "
+                          f"{config.llm.reasoning_effort}")
     return config
 
 

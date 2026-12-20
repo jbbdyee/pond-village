@@ -419,6 +419,21 @@ def test_chat_paid_reports_reasoning_tokens_when_not_turned_off():
     assert result.billed_usd is None
 
 
+def test_chat_paid_sends_the_reasoning_level_it_is_given():
+    """2026-12-21 상황 1 본 판(s1c): Sonnet 5.5·Gemini 3.1 Pro는 끌 수 없어 여섯 모델 모두 "low"."""
+    client = FakeClient()
+    llm.chat([{"role": "user", "content": "hi"}], model=PAID_MODEL, base_url=PAID_URL,
+             client=client, allow_paid=True, reasoning_effort="low")
+    assert client.calls[0]["extra_body"] == {"reasoning": {"effort": "low"}}
+
+
+def test_caller_passes_its_reasoning_level_to_every_call():
+    client = FakeClient()
+    llm.LLMCaller(PAID_URL, meter=llm.CostMeter(1.0), client=client, allow_paid=True,
+                  reasoning_effort="low").ask_json([{"role": "user", "content": "q"}], model=PAID_MODEL)
+    assert client.calls[0]["extra_body"] == {"reasoning": {"effort": "low"}}
+
+
 def test_local_chat_sends_no_reasoning_setting():
     client = FakeClient()
     llm.chat([{"role": "user", "content": "hi"}], client=client)
@@ -432,11 +447,13 @@ def test_price_table_cost():
     assert llm.estimate_cost(PAID_URL, "x-ai/grok-4.3", 1_000_000, 1_000_000) == pytest.approx(3.75)
 
 
-def test_price_table_has_the_five_experiment_models():
+def test_price_table_has_the_experiment_models():
     assert set(llm.PRICES) == {
         "openai/gpt-6-luna", "anthropic/claude-haiku-5.5", "google/gemini-3.1-flash-lite",
         "x-ai/grok-4.3", "qwen/qwen3.8-flash",
+        "anthropic/claude-sonnet-5.5", "openai/gpt-6-sol", "google/gemini-3.1-pro-preview",
     }
+    assert llm.PRICES["google/gemini-3.1-pro-preview"] == (2.00, 12.00)
 
 
 def test_unknown_paid_model_cost_cannot_be_counted():
@@ -577,3 +594,19 @@ def test_max_tokens_is_in_winter_configs_only_not_in_p9():
         exp = load_experiment(path)
         cfg = village_config(exp.base_raw, exp.villages[0], exp.llm)
         assert cfg.llm.max_tokens == expected, path
+
+
+def test_reasoning_level_is_low_only_in_s1c_and_bad_values_are_refused():
+    """s1c만 생각하기 low. 그 전 설정은 모두 끔(none)이라 예전 판을 같은 조건으로 다시 돌릴 수 있다."""
+    from pondvillage.experiment import load_experiment, village_config
+    from pondvillage.world import ConfigError, config_from_dict, load_config
+
+    assert load_config("configs/s1_mishap.yaml").llm.reasoning_effort == "none"
+    for name, effort in (("configs/s1_small.yaml", "none"), ("configs/s1c_main.yaml", "low")):
+        exp = load_experiment(name)
+        for v in exp.villages:
+            assert village_config(exp.base_raw, v, exp.llm).llm.reasoning_effort == effort, name
+    raw = dict(load_experiment("configs/s1c_main.yaml").base_raw)
+    raw["llm"] = {**raw["llm"], "reasoning_effort": "lots"}
+    with pytest.raises(ConfigError):
+        config_from_dict(raw)
