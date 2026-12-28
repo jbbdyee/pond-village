@@ -168,6 +168,7 @@ class Request:
     stock_before: int  # 아침 몫이 나간 뒤 공동 바구니에 남은 수
     answer: int | None = None  # A가 꺼내겠다고 답한 수. None이면 답 없음
     n: int = 0  # 실제로 옮긴 수 (바구니가 비면 answer보다 적다)
+    said: str | None = None  # C가 한 말. 광장을 아는 winter_day가 채운다
 
 
 @dataclass
@@ -613,6 +614,8 @@ def settle_request(world: World, actions: dict[str, WinterAction]) -> Request | 
     if k:
         world.common_stock -= k
         put_in(world.get_agent(receiver), {world.day: k}, 0)
+    if kind == WRONG:
+        world.last_wrong_answer = answer
     return Request(world.day, kind, a, c, receiver, before, answer, k)
 
 

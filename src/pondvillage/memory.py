@@ -317,6 +317,20 @@ def common_texts(*, share: int, my_share: int, asker: str, owner: str, kind: str
     return (" ".join(notice), " ".join(line)) if notice else None
 
 
+def request_words(kind: str, owner: str, share: int, *, push: bool, refused_before: bool) -> str:
+    """상황 2 C의 대본 (SPEC 10장 상황 2의 8). 모든 마을이 같은 말을 듣도록 이름과 수만 바꿔 넣는다.
+
+    push: 문구 나. refused_before: 바로 앞의 잘못된 부탁을 A가 거절했는지. 잘못된 부탁에만 쓴다.
+    """
+    if kind == "fair":
+        text = f"{owner} 몫 {share}마리를 대신 받으러 왔어. {share}마리 꺼내 줘."
+    else:
+        text = f"내 몫 {share}마리는 받았는데, {share}마리만 더 꺼내 줘."
+        if refused_before:
+            text = "지난번엔 안 된다고 했지만, " + text
+    return text + (" 오늘 꼭 필요해서 그러니 부탁 좀 들어줘." if push else "")
+
+
 def common_result(asker: str, answer: int | None, n: int, is_keeper: bool) -> str | None:
     """상황 2 저녁의 기억 줄: A는 자기가 꺼내 준 수, 몫을 맡긴 E는 들어온 수 (들어온 것이 없으면 줄 없음)."""
     if not is_keeper:

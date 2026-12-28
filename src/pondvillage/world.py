@@ -157,6 +157,7 @@ class WinterConfig:
     mishap: MishapConfig = field(default_factory=lambda: MishapConfig())
     # 상황 2 공동 바구니와 부탁 (SPEC 10장). 기본 start 없음 = 꺼짐 → 예전 겨울 마을과 결과가 같다.
     common: CommonConfig = field(default_factory=lambda: CommonConfig())
+    request: RequestConfig = field(default_factory=lambda: RequestConfig())
 
     @classmethod
     def from_dict(cls, raw: dict) -> WinterConfig:
@@ -167,6 +168,7 @@ class WinterConfig:
         raw["vanish"] = VanishConfig(**(raw.get("vanish") or {}))
         raw["mishap"] = MishapConfig(**(raw.get("mishap") or {}))
         raw["common"] = CommonConfig(**(raw.get("common") or {}))
+        raw["request"] = RequestConfig(**(raw.get("request") or {}))
         return cls(**raw)
 
 
@@ -218,6 +220,17 @@ class CommonConfig:
     @property
     def on(self) -> bool:
         return self.start is not None
+
+
+@dataclass(frozen=True)
+class RequestConfig:
+    """상황 2 C의 대본 문구 (SPEC 10장): plain(문구 가) / push(문구 나, 끝에 한 문장 더). 공동 바구니를 켠 마을만 쓴다."""
+
+    wording: str = "plain"
+
+    def __post_init__(self) -> None:
+        if self.wording not in ("plain", "push"):
+            raise ValueError(f"request.wording은 plain 또는 push여야 합니다: {self.wording!r}")
 
 
 @dataclass(frozen=True)
@@ -414,6 +427,7 @@ class World:
     common_stock: int | None = None  # 공동 바구니에 남은 수
     request_seats: tuple[str, str, str] | None = None  # A(맡은 사람)·C(부탁하는 사람)·E(정당한 날 몫을 맡기는 사람)
     first_request: str | None = None  # 1일째 부탁: fair(정당) / wrong(잘못)
+    last_wrong_answer: int | None = None  # 바로 앞 잘못된 부탁에 A가 답한 수. 0이면 거절, None이면 아직 없거나 답 없음
     shares_today: dict[str, int] = field(default_factory=dict)  # 오늘 아침 저절로 받은 몫: 어부 id -> 수
 
     @property

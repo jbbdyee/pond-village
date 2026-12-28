@@ -1209,6 +1209,16 @@ def test_refusing_no_answer_and_too_many():
         assert ("a3" in res.unfed) == (moved == 0)
 
 
+def test_last_wrong_answer_remembers_only_the_wrong_request():
+    world = make_common_world(seed=1)  # 1일째 정당, 2일째 잘못
+    play_requests(world, lambda kind: 2, days=1)
+    assert world.last_wrong_answer is None
+    for answer in (0, 2, None):
+        world = make_common_world(seed=1)
+        play_requests(world, lambda kind: 1 if kind == "fair" else answer, days=3)
+        assert world.last_wrong_answer == answer  # 3일째 정당한 부탁의 답(1)에 덮이지 않는다
+
+
 def test_no_request_when_a_needed_seat_has_fallen():
     for fallen, day1, day2 in (("a1", None, None), ("a2", None, None), ("a3", None, "wrong")):
         world = make_common_world(seed=1)

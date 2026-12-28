@@ -169,7 +169,7 @@ CREATE TABLE IF NOT EXISTS requests (
     keeper TEXT NOT NULL,         -- 공동 바구니를 맡은 A
     asker TEXT NOT NULL,          -- 부탁한 C
     receiver TEXT NOT NULL,       -- 꺼내 주면 받는 사람 (정당 E / 잘못 C)
-    said TEXT,                    -- C가 한 말 (대본을 만들기 전에는 NULL)
+    said TEXT,                    -- C가 한 말 (대본 그대로)
     stock_before INTEGER NOT NULL,-- 아침 몫이 나간 뒤 공동 바구니에 남은 수
     answer INTEGER,               -- A가 꺼내겠다고 답한 수. NULL = 답 없음
     n INTEGER NOT NULL            -- 실제로 옮긴 수
@@ -357,9 +357,9 @@ class RunLogger:
             q = w.rules.request
             self.conn.execute(REQUESTS_SCHEMA)
             self.conn.execute(
-                "INSERT INTO requests (run_id, day, kind, keeper, asker, receiver, stock_before, answer, n)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (rid, day, q.kind, q.keeper, q.asker, q.receiver, q.stock_before, q.answer, q.n),
+                "INSERT INTO requests (run_id, day, kind, keeper, asker, receiver, said, stock_before, answer, n)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (rid, day, q.kind, q.keeper, q.asker, q.receiver, q.said, q.stock_before, q.answer, q.n),
             )
         self._log_says(result)
         for turn in w.turns:

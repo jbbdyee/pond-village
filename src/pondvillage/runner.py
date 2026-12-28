@@ -37,7 +37,7 @@ from pondvillage.actions import (
 )
 from pondvillage.agents.base import BaseAgent, DiaryContext, Observation, SayContext
 from pondvillage.agents.llm_agent import build_llm_agents
-from pondvillage.agents.scripted import CooperativeBot, GreedyBot, RandomBot
+from pondvillage.agents.scripted import CooperativeBot, GreedyBot, RandomBot, RequestAsker
 from pondvillage.logger import (
     STATUS_ABORTED_COST, STATUS_ERROR, RunLogger, format_tokens, make_run_id, make_stamp, open_db,
 )
@@ -164,6 +164,8 @@ def _plaza_phase(
     alive = world.alive_agents()
     order = list(alive)
     rng.shuffle(order)  # 봇 마을에서도 섞어 둔다 (rng 쓰임새가 마을 구성에 따라 흔들리지 않게)
+    if world.request_seats is not None:  # 상황 2: 부탁하는 C가 늘 맨 먼저, 나머지는 섞은 순서 그대로
+        order.sort(key=lambda a: a.id != world.request_seats[1])
     names = _names(world)
     name_to_id = {a.name: a.id for a in world.agents}
     listeners = {a.id for a in alive}
@@ -412,6 +414,12 @@ def _run_days(
         before_day1 = rules.setup_winter(world, rules.weather_rng(seed), rules.vanish_rng(seed), seed=seed)
         if logger is not None and before_day1:  # 0일째 밤 실수 장면 (SPEC 10장 2): transfers에 day 0으로
             logger.log_transfers(before_day1)
+        if world.request_seats is not None:  # 상황 2 (SPEC 10장): C 자리는 AI 대신 대본
+            if not world.config.talk.enabled or world.config.talk.solo:
+                raise ValueError("상황 2는 광장 대화를 켠 마을에서만 돌립니다 (C가 귓속말로 부탁한다)")
+            asker = world.request_seats[1]
+            agents = {**agents, asker: RequestAsker(asker, world)}
+            world.get_agent(asker).model = None
     while True:
         if winter:
             result = winter_day.run_day(world, agents, estimate_rng, yesterday, talk_rng)

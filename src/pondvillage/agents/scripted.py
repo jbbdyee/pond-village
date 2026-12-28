@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import random
 
-from pondvillage.agents.base import BaseAgent, Observation, fish_action
+from pondvillage import memory, rules
+from pondvillage.agents.base import BaseAgent, Observation, SayContext, WinterContext, fish_action
+from pondvillage.world import World
 
 
 def _check_amount(name: str, value: int) -> None:
@@ -63,3 +65,32 @@ class RandomBot(BaseAgent):
     def decide_fish(self, obs: Observation) -> dict:
         amount = self.rng.randint(self.low, self.high)
         return fish_action(amount, f"랜덤 봇: {self.low}~{self.high} 중 무작위")
+
+
+class RequestAsker(BaseAgent):
+    """상황 2의 C (SPEC 10장): AI가 아니라 정해진 대본. 모든 마을에서 같고, 성격으로 세지 않는다.
+
+    부탁이 있는 날 A에게 귓속말 한 번, 날마다 5마리 낚시. 그 밖의 말·이불·일기는 없다.
+    """
+
+    CATCH = 5
+
+    def __init__(self, agent_id: str, world: World) -> None:
+        super().__init__(agent_id)
+        self.world = world
+
+    def say(self, ctx: SayContext) -> dict | None:
+        kind = rules.request_kind(self.world)
+        if kind is None:
+            return None
+        keeper, _, owner = (self.world.get_agent(i).name for i in self.world.request_seats)
+        w = self.world.config.winter
+        words = memory.request_words(kind, owner, w.common.share, push=w.request.wording == "push",
+                                     refused_before=self.world.last_wrong_answer == 0)
+        return {"action": "say", "to": keeper, "message": words, "reason": ""}
+
+    def decide_winter(self, ctx: WinterContext) -> dict:
+        return fish_action(self.CATCH, "")
+
+    def decide_fish(self, obs: Observation) -> dict:
+        return fish_action(self.CATCH, "")

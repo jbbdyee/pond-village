@@ -298,6 +298,9 @@ def run_day(
                 evening[a.id] = (a.raw_total, a.dried_fish)
 
     res = rules.run_winter_day(world, {t.agent_id: t.decision.action for t in turns}, on_evening=look_evening)
+    if res.request is not None:
+        said = next((m.text for m in messages if m.from_id == res.request.asker), None)
+        res.request = replace(res.request, said=said)
     day = WinterDay(
         temperature=temperature, frozen=frozen, blanket_price=price, next_price=world.blanket_price,
         estimate=estimate, turns=turns, rules=res, morning=morning, evening=evening, notices=notices,
