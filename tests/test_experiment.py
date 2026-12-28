@@ -504,3 +504,12 @@ def test_paid_experiment_stops_everything_when_a_village_hits_its_cap(tmp_path, 
     conn.close()
     # 상한을 넘긴 그 한 번까지 합쳐도 예산을 크게 넘지 않는다 (호출 1번 몫 안)
     assert experiment.spent_usd(runs, {"p9"}) < 0.0002 + 0.0001
+
+
+def test_s1d_is_the_s1c_run_cut_to_two_days_and_four_seeds():
+    """2일짜리 작은 판은 s1c와 모델·llm 설정이 같고 일수·시드·이름만 다르다."""
+    long, short = (experiment.load_experiment(ROOT / "configs" / f) for f in ("s1c_main.yaml", "s1d_two_days.yaml"))
+    assert short.villages == long.villages and short.llm == long.llm and short.base_raw == long.base_raw
+    planned = experiment.plan([short], seed_first=True)
+    assert len(planned) == 24 and {p.days for p in planned} == {2} and {p.seed for p in planned} == {1, 2, 3, 4}
+    assert all(p.condition.startswith("s1d-") for p in planned)
