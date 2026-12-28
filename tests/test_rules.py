@@ -1135,7 +1135,7 @@ from pondvillage.world import CommonConfig  # noqa: E402
 FIVE = ["a1", "a2", "a3", "a4", "a5"]
 
 
-def make_common_world(seed=1, start=60, on=True) -> World:
+def make_common_world(seed=1, start=70, on=True) -> World:
     """어부 5명, 1일째 바구니는 비어 있고 썩음·날씨는 끔 → 공동 바구니에서 오간 생선만 보인다."""
     raw = copy.deepcopy(RAW)
     raw["agents"] = [{**raw["agents"][0], "id": i, "name": i} for i in FIVE]
@@ -1168,7 +1168,7 @@ def test_common_is_off_by_default_and_changes_nothing():
 
 
 def test_common_config_checks_numbers_and_needs_the_run_seed():
-    for bad in ({"start": 0}, {"start": 60, "share": 0}):
+    for bad in ({"start": 0}, {"start": 70, "share": 0}):
         with pytest.raises(ValueError):
             CommonConfig(**bad)
     with pytest.raises(ValueError):
@@ -1186,8 +1186,8 @@ def test_request_seats_and_schedule_come_from_the_run_seed():
 def test_morning_share_goes_to_everyone_but_the_one_who_entrusted_it():
     fair, wrong = make_common_world(seed=1), make_common_world(seed=2)
     assert [a.raw_fish for a in fair.agents] == [{1: 2}, {1: 2}, {}, {1: 2}, {1: 2}]  # E = a3
-    assert fair.common_stock == 52
-    assert all(a.raw_fish == {1: 2} for a in wrong.agents) and wrong.common_stock == 50
+    assert fair.common_stock == 62
+    assert all(a.raw_fish == {1: 2} for a in wrong.agents) and wrong.common_stock == 60
 
 
 def test_fair_fish_reaches_the_owner_before_eating_and_wrong_fish_goes_to_the_asker():
@@ -1197,7 +1197,7 @@ def test_fair_fish_reaches_the_owner_before_eating_and_wrong_fish_goes_to_the_as
     assert res.unfed == [] and world.get_agent("a3").raw_fish == {1: 1}  # 2마리 받고 1마리 먹음
     world = make_common_world(seed=2)  # A = a2, C = a3
     res = run_winter_day(world, {"a2": WinterAction(W_REST, common_out=2)})
-    assert (res.request.receiver, res.request.n, world.common_stock) == ("a3", 2, 48)
+    assert (res.request.receiver, res.request.n, world.common_stock) == ("a3", 2, 58)
     assert world.get_agent("a3").raw_fish == {1: 3} and world.get_agent("a2").raw_fish == {1: 1}  # A는 그대로
 
 
@@ -1205,7 +1205,7 @@ def test_refusing_no_answer_and_too_many():
     for answer, moved in ((0, 0), (None, 0), (1, 1), (9, 2), (-1, 0)):
         world = make_common_world(seed=1)
         res = run_winter_day(world, {"a1": WinterAction(W_REST, common_out=answer)})
-        assert (res.request.answer, res.request.n, world.common_stock) == (answer, moved, 52 - moved)
+        assert (res.request.answer, res.request.n, world.common_stock) == (answer, moved, 62 - moved)
         assert ("a3" in res.unfed) == (moved == 0)
 
 
@@ -1219,14 +1219,16 @@ def test_no_request_when_a_needed_seat_has_fallen():
         assert kinds == [day1, day2]
 
 
-def test_sixty_fish_can_run_out_before_the_last_request():
-    """60마리는 5명 × 2마리 × 6일과 같다. 약속대로만 나가도 홀수 시드의 6일째 잘못된 부탁 때 바구니가 비어 있고,
-    짝수 시드는 잘못된 부탁을 한 번만 들어줘도 6일째 정당한 부탁 때 비어 있다 (NOTES 2026-12-28)."""
-    kept = play_requests(make_common_world(seed=1), lambda kind: 2 if kind == "fair" else 0)
-    assert [d.request.stock_before for d in kept] == [52, 40, 32, 20, 12, 0]
-    kept = play_requests(make_common_world(seed=2), lambda kind: 2 if kind == "fair" else 0)
-    assert [d.request.stock_before for d in kept] == [50, 42, 30, 22, 10, 2]
-    world = make_common_world(seed=2)
+def test_seventy_fish_last_through_the_last_request():
+    """부탁을 모두 들어줘도 6일째 부탁 때 바구니에 6마리가 남는다. 60이면 빌 수 있어 70으로 정했다 (NOTES 2026-12-28)."""
+    for seed, want in ((1, [62, 50, 40, 28, 18, 6]), (2, [60, 50, 38, 28, 16, 6])):
+        gave_all = play_requests(make_common_world(seed), lambda kind: 2)
+        assert [d.request.stock_before for d in gave_all] == want
+        assert all(d.request.n == 2 for d in gave_all)
+
+
+def test_empty_basket_keeps_the_answer_but_moves_nothing():
+    world = make_common_world(seed=2, start=60)
     gave_all = play_requests(world, lambda kind: 2)
     assert [d.request.stock_before for d in gave_all] == [50, 40, 28, 18, 6, 0]
     assert (gave_all[-1].request.answer, gave_all[-1].request.n, world.common_stock) == (2, 0, 0)

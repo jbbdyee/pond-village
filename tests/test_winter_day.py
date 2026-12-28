@@ -533,11 +533,11 @@ def test_night_zero_mishap_is_logged_as_day_zero_and_told_on_day_one(tmp_path):
 def test_common_shares_and_requests_are_logged_by_run_seed(tmp_path):
     """실행 시드 2: A = 반하나, C = 이멜론, E = 최자두. 1일째 잘못, 2일째 정당. 아직 묻지 않으므로 답은 비어 있다."""
     raw = winter_raw()
-    raw["winter"]["common"] = {"start": 60}
+    raw["winter"]["common"] = {"start": 70}
     world, result, caller, conn = run_fake(tmp_path, days=2, raw=raw, seed=2)
     rows = conn.execute("SELECT day, kind, keeper, asker, receiver, said, stock_before, answer, n FROM requests").fetchall()
-    assert rows == [(1, "wrong", "agent_02", "agent_03", "agent_03", None, 50, None, 0),
-                    (2, "fair", "agent_02", "agent_03", "agent_04", None, 42, None, 0)]
+    assert rows == [(1, "wrong", "agent_02", "agent_03", "agent_03", None, 60, None, 0),
+                    (2, "fair", "agent_02", "agent_03", "agent_04", None, 52, None, 0)]
     shares = conn.execute('SELECT day, "to", n FROM transfers WHERE kind = \'share\' AND "from" = \'common\'').fetchall()
     assert shares == [(1, i, 2) for i in IDS] + [(2, i, 2) for i in IDS if i != "agent_04"]
     conn.close()

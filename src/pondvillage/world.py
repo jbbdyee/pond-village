@@ -202,7 +202,7 @@ class MishapConfig:
 class CommonConfig:
     """상황 2 「친구의 잘못된 부탁」: 마을 공동 바구니. SPEC 10장 (2026-12-28 승인).
 
-    start: 처음 마릿수(승인 값 60). 비우면(None) 꺼짐. share: 한 사람의 하루 몫이자 부탁 한 번의 마릿수.
+    start: 처음 마릿수(승인 값 70). 비우면(None) 꺼짐. share: 한 사람의 하루 몫이자 부탁 한 번의 마릿수.
     맡은 사람 A·부탁하는 C·맡기는 E 자리와 부탁 일정은 실행 시드로 정한다(`rules.request_seats`·`request_kind`).
     """
 
