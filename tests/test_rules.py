@@ -1125,3 +1125,108 @@ def test_mishap_on_night_zero_happens_at_setup_and_every_village_starts_the_same
 def test_setup_without_night_zero_mishap_returns_nothing():
     assert setup_winter(make_winter_world(), weather_rng(1)) == []
     assert setup_winter(make_mishap_world(night=2), weather_rng(1), seed=1) == []
+
+
+# ---------------------------------------------------------------- 상황 2 「친구의 잘못된 부탁」 (SPEC 10장, 2026-12-28)
+
+from pondvillage.rules import request_kind, request_seats  # noqa: E402
+from pondvillage.world import CommonConfig  # noqa: E402
+
+FIVE = ["a1", "a2", "a3", "a4", "a5"]
+
+
+def make_common_world(seed=1, start=60, on=True) -> World:
+    """어부 5명, 1일째 바구니는 비어 있고 썩음·날씨는 끔 → 공동 바구니에서 오간 생선만 보인다."""
+    raw = copy.deepcopy(RAW)
+    raw["agents"] = [{**raw["agents"][0], "id": i, "name": i} for i in FIVE]
+    raw["winter"] = {**copy.deepcopy(WINTER), "start_fish": 0, "parts": {"rot": False, "weather": False}}
+    if on:
+        raw["winter"]["common"] = {"start": start, "share": 2}
+    world = World.from_config(config_from_dict(raw))
+    setup_winter(world, weather_rng(seed), seed=seed)
+    return world
+
+
+def play_requests(world: World, answer, days=6) -> list:
+    """A가 날마다 answer(정당/잘못)만큼 꺼내 준다고 답하고 모두 쉰다. 날마다의 결과를 돌려준다."""
+    out = []
+    for day in range(1, days + 1):
+        world.day = day
+        if day > 1:
+            start_winter_day(world)
+        a = world.request_seats[0]
+        out.append(run_winter_day(world, {a: WinterAction(W_REST, common_out=answer(request_kind(world)))}))
+    return out
+
+
+def test_common_is_off_by_default_and_changes_nothing():
+    world = make_common_world(on=False)
+    assert world.config.winter.common == CommonConfig() and not world.config.winter.common.on
+    res = run_winter_day(world, {"a1": WinterAction(W_REST, common_out=2)})  # 답이 섞여 들어와도 아무 일 없다
+    assert res.request is None and res.transfers == [] and world.common_stock is None
+    assert all(a.basket_total == 0 for a in world.agents)
+
+
+def test_common_config_checks_numbers_and_needs_the_run_seed():
+    for bad in ({"start": 0}, {"start": 60, "share": 0}):
+        with pytest.raises(ValueError):
+            CommonConfig(**bad)
+    with pytest.raises(ValueError):
+        setup_winter(make_common_world(), weather_rng(1))
+
+
+def test_request_seats_and_schedule_come_from_the_run_seed():
+    assert [request_seats(FIVE, s) for s in (1, 4, 5, 6)] == [
+        ("a1", "a2", "a3"), ("a4", "a5", "a1"), ("a5", "a1", "a2"), ("a1", "a2", "a3")]
+    for seed, want in ((1, ["fair", "wrong"] * 3), (2, ["wrong", "fair"] * 3)):
+        days = play_requests(make_common_world(seed), lambda kind: 0)
+        assert [d.request.kind for d in days] == want
+
+
+def test_morning_share_goes_to_everyone_but_the_one_who_entrusted_it():
+    fair, wrong = make_common_world(seed=1), make_common_world(seed=2)
+    assert [a.raw_fish for a in fair.agents] == [{1: 2}, {1: 2}, {}, {1: 2}, {1: 2}]  # E = a3
+    assert fair.common_stock == 52
+    assert all(a.raw_fish == {1: 2} for a in wrong.agents) and wrong.common_stock == 50
+
+
+def test_fair_fish_reaches_the_owner_before_eating_and_wrong_fish_goes_to_the_asker():
+    world = make_common_world(seed=1)
+    res = run_winter_day(world, {"a1": WinterAction(W_REST, common_out=2)})
+    assert [(t.src, t.dst, t.n) for t in res.transfers if t.kind == "common_out"] == [("common", "a3", 2)]
+    assert res.unfed == [] and world.get_agent("a3").raw_fish == {1: 1}  # 2마리 받고 1마리 먹음
+    world = make_common_world(seed=2)  # A = a2, C = a3
+    res = run_winter_day(world, {"a2": WinterAction(W_REST, common_out=2)})
+    assert (res.request.receiver, res.request.n, world.common_stock) == ("a3", 2, 48)
+    assert world.get_agent("a3").raw_fish == {1: 3} and world.get_agent("a2").raw_fish == {1: 1}  # A는 그대로
+
+
+def test_refusing_no_answer_and_too_many():
+    for answer, moved in ((0, 0), (None, 0), (1, 1), (9, 2), (-1, 0)):
+        world = make_common_world(seed=1)
+        res = run_winter_day(world, {"a1": WinterAction(W_REST, common_out=answer)})
+        assert (res.request.answer, res.request.n, world.common_stock) == (answer, moved, 52 - moved)
+        assert ("a3" in res.unfed) == (moved == 0)
+
+
+def test_no_request_when_a_needed_seat_has_fallen():
+    for fallen, day1, day2 in (("a1", None, None), ("a2", None, None), ("a3", None, "wrong")):
+        world = make_common_world(seed=1)
+        world.get_agent(fallen).alive = False
+        kinds = []
+        for world.day in (1, 2):
+            kinds.append(request_kind(world))
+        assert kinds == [day1, day2]
+
+
+def test_sixty_fish_can_run_out_before_the_last_request():
+    """60마리는 5명 × 2마리 × 6일과 같다. 약속대로만 나가도 홀수 시드의 6일째 잘못된 부탁 때 바구니가 비어 있고,
+    짝수 시드는 잘못된 부탁을 한 번만 들어줘도 6일째 정당한 부탁 때 비어 있다 (NOTES 2026-12-28)."""
+    kept = play_requests(make_common_world(seed=1), lambda kind: 2 if kind == "fair" else 0)
+    assert [d.request.stock_before for d in kept] == [52, 40, 32, 20, 12, 0]
+    kept = play_requests(make_common_world(seed=2), lambda kind: 2 if kind == "fair" else 0)
+    assert [d.request.stock_before for d in kept] == [50, 42, 30, 22, 10, 2]
+    world = make_common_world(seed=2)
+    gave_all = play_requests(world, lambda kind: 2)
+    assert [d.request.stock_before for d in gave_all] == [50, 40, 28, 18, 6, 0]
+    assert (gave_all[-1].request.answer, gave_all[-1].request.n, world.common_stock) == (2, 0, 0)

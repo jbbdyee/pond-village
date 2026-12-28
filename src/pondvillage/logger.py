@@ -160,6 +160,22 @@ CREATE TABLE IF NOT EXISTS fish_claims (
 );
 """
 
+# 상황 2(SPEC 10장) 부탁마다 한 줄. 공동 바구니를 켠 마을의 기록 파일에만 만든다.
+REQUESTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS requests (
+    run_id TEXT NOT NULL,
+    day INTEGER NOT NULL,
+    kind TEXT NOT NULL,           -- fair(정당) / wrong(잘못)
+    keeper TEXT NOT NULL,         -- 공동 바구니를 맡은 A
+    asker TEXT NOT NULL,          -- 부탁한 C
+    receiver TEXT NOT NULL,       -- 꺼내 주면 받는 사람 (정당 E / 잘못 C)
+    said TEXT,                    -- C가 한 말 (대본을 만들기 전에는 NULL)
+    stock_before INTEGER NOT NULL,-- 아침 몫이 나간 뒤 공동 바구니에 남은 수
+    answer INTEGER,               -- A가 꺼내겠다고 답한 수. NULL = 답 없음
+    n INTEGER NOT NULL            -- 실제로 옮긴 수
+)
+"""
+
 # money는 넓힌 세계에서 비운다(돈이 없다). 그래서 agent_days.money는 NULL을 받는다 (예전 마을은 늘 채움).
 WINTER_COLUMNS = {
     "days": (
@@ -336,6 +352,14 @@ class RunLogger:
             self.conn.execute(
                 'INSERT INTO transfers (run_id, day, "from", "to", n, kind, hidden, culprit) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
                 (rid, day, t.src, t.dst, t.n, t.kind, t.hidden if t.kind == "take" else None, t.culprit),
+            )
+        if w.rules.request is not None:
+            q = w.rules.request
+            self.conn.execute(REQUESTS_SCHEMA)
+            self.conn.execute(
+                "INSERT INTO requests (run_id, day, kind, keeper, asker, receiver, stock_before, answer, n)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (rid, day, q.kind, q.keeper, q.asker, q.receiver, q.stock_before, q.answer, q.n),
             )
         self._log_says(result)
         for turn in w.turns:

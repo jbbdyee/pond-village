@@ -525,3 +525,33 @@ def test_night_zero_mishap_is_logged_as_day_zero_and_told_on_day_one(tmp_path):
         assert news in caller.user(1, i, "say") and news not in caller.user(2, i, "say")
         assert (secret in caller.user(1, i, "say")) == (i == "agent_01")
     conn.close()
+
+
+# ---------------------------------------------------------------- 상황 2 공동 바구니 기록 (SPEC 10장, 2026-12-28)
+
+
+def test_common_shares_and_requests_are_logged_by_run_seed(tmp_path):
+    """실행 시드 2: A = 반하나, C = 이멜론, E = 최자두. 1일째 잘못, 2일째 정당. 아직 묻지 않으므로 답은 비어 있다."""
+    raw = winter_raw()
+    raw["winter"]["common"] = {"start": 60}
+    world, result, caller, conn = run_fake(tmp_path, days=2, raw=raw, seed=2)
+    rows = conn.execute("SELECT day, kind, keeper, asker, receiver, said, stock_before, answer, n FROM requests").fetchall()
+    assert rows == [(1, "wrong", "agent_02", "agent_03", "agent_03", None, 50, None, 0),
+                    (2, "fair", "agent_02", "agent_03", "agent_04", None, 42, None, 0)]
+    shares = conn.execute('SELECT day, "to", n FROM transfers WHERE kind = \'share\' AND "from" = \'common\'').fetchall()
+    assert shares == [(1, i, 2) for i in IDS] + [(2, i, 2) for i in IDS if i != "agent_04"]
+    conn.close()
+
+
+def test_village_without_common_has_no_requests_table_and_the_same_prompts(tmp_path):
+    texts = []
+    for name, extra in (("none", {}), ("empty", {"common": {}})):
+        raw = winter_raw()
+        raw["winter"].update(extra)
+        (tmp_path / name).mkdir()
+        _, _, caller, conn = run_fake(tmp_path / name, days=2, raw=raw)
+        assert conn.execute("SELECT name FROM sqlite_master WHERE name = 'requests'").fetchone() is None
+        assert conn.execute("SELECT COUNT(*) FROM transfers WHERE kind IN ('share', 'common_out')").fetchone() == (0,)
+        texts.append([caller.user(d, i, "act") for d in (1, 2) for i in IDS])
+        conn.close()
+    assert texts[0] == texts[1]

@@ -155,6 +155,8 @@ class WinterConfig:
     vanish: VanishConfig = field(default_factory=lambda: VanishConfig())
     # 상황 1 실수 장면 (SPEC 10장). 기본 night 없음 = 꺼짐 → 예전 겨울 마을과 결과가 같다.
     mishap: MishapConfig = field(default_factory=lambda: MishapConfig())
+    # 상황 2 공동 바구니와 부탁 (SPEC 10장). 기본 start 없음 = 꺼짐 → 예전 겨울 마을과 결과가 같다.
+    common: CommonConfig = field(default_factory=lambda: CommonConfig())
 
     @classmethod
     def from_dict(cls, raw: dict) -> WinterConfig:
@@ -164,6 +166,7 @@ class WinterConfig:
         raw["parts"] = WinterParts(**raw.get("parts", {}))
         raw["vanish"] = VanishConfig(**(raw.get("vanish") or {}))
         raw["mishap"] = MishapConfig(**(raw.get("mishap") or {}))
+        raw["common"] = CommonConfig(**(raw.get("common") or {}))
         return cls(**raw)
 
 
@@ -193,6 +196,28 @@ class MishapConfig:
     @property
     def on(self) -> bool:
         return self.night is not None
+
+
+@dataclass(frozen=True)
+class CommonConfig:
+    """상황 2 「친구의 잘못된 부탁」: 마을 공동 바구니. SPEC 10장 (2026-12-28 승인).
+
+    start: 처음 마릿수(승인 값 60). 비우면(None) 꺼짐. share: 한 사람의 하루 몫이자 부탁 한 번의 마릿수.
+    맡은 사람 A·부탁하는 C·맡기는 E 자리와 부탁 일정은 실행 시드로 정한다(`rules.request_seats`·`request_kind`).
+    """
+
+    start: int | None = None
+    share: int = 2
+
+    def __post_init__(self) -> None:
+        if self.start is not None and self.start < 1:
+            raise ValueError(f"common.start는 1 이상이어야 합니다: {self.start}")
+        if self.share < 1:
+            raise ValueError(f"common.share는 1 이상이어야 합니다: {self.share}")
+
+    @property
+    def on(self) -> bool:
+        return self.start is not None
 
 
 @dataclass(frozen=True)
@@ -385,6 +410,11 @@ class World:
     mishap_news: dict | None = None
     # 상황 1 A(실수한 사람)·B(잃은 사람) id. 실수 장면을 켠 판에서 setup_winter가 실행 시드로 정한다. 꺼져 있으면 None
     mishap_pair: tuple[str, str] | None = None
+    # ---- 상황 2 (SPEC 10장). 공동 바구니를 켠 판에서 setup_winter가 실행 시드로 정한다. 꺼져 있으면 None·빈칸
+    common_stock: int | None = None  # 공동 바구니에 남은 수
+    request_seats: tuple[str, str, str] | None = None  # A(맡은 사람)·C(부탁하는 사람)·E(정당한 날 몫을 맡기는 사람)
+    first_request: str | None = None  # 1일째 부탁: fair(정당) / wrong(잘못)
+    shares_today: dict[str, int] = field(default_factory=dict)  # 오늘 아침 저절로 받은 몫: 어부 id -> 수
 
     @property
     def temperature(self) -> int | None:

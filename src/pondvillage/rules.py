@@ -126,8 +126,8 @@ def regenerate(world: World) -> None:
 # 무작위는 날씨 하나뿐이고, 날씨 주사위는 밖에서 받은 `random.Random`만 쓴다.
 #
 # 하루 순서 (SPEC 9장 "하루"):
-#   아침  start_winter_day: 오늘 기온 → 얼음 판정
-#   저녁  어획 배분 → 말리기 → 주기 → 이불 사기 → 먹기 → 배고픔 판정
+#   아침  start_winter_day: 오늘 기온 → 얼음 판정 → 공동 바구니 몫(상황 2, 켠 마을만)
+#   저녁  어획 배분 → 말리기 → 주기 → 꺼내 준 생선(상황 2, 켠 마을만) → 이불 사기 → 먹기 → 배고픔 판정
 #   밤    가져가기 → 추위 판정 → 썩음 → 사라짐(켠 마을만) → 실수(상황 1, 켠 마을만) → 연못 붕괴 판정 → 재생 → 내일 이불값
 
 
@@ -136,6 +136,7 @@ class Transfer:
     """생선이 움직인 기록 하나. SPEC 9장 로그 `transfers`.
 
     kind: give·loan·repay(주기) / take(가져가기) / rot(썩음) / vanish(밤사이 사라짐, 빈칸 20) / mishap(실수, SPEC 10장) / dry(말리기) / buy(이불값).
+    share(아침 몫)·common_out(A가 꺼내 준 생선)은 공동 바구니(src=COMMON)에서 나온다 (SPEC 10장 상황 2).
     rot·vanish·mishap·buy는 받는 사람이 없고(dst=None), dry는 자기 자신이다.
     hidden: take에서만 쓴다. 가져간 것 중 그날 밤 어차피 썩었을 날생선 수. 주인이 아침에 보는
     "밤사이 줄어든 수"는 이만큼 도둑이 없었을 때와 같다(hidden == n이면 그 가져가기는 주인이 알 길이 없다).
@@ -151,6 +152,24 @@ class Transfer:
     culprit: str | None = None  # mishap만: 실수로 생선을 없앤 어부 (SPEC 10장 상황 1)
 
 
+COMMON = "common"  # transfers의 보낸 쪽이 어부가 아니라 공동 바구니일 때
+FAIR, WRONG = "fair", "wrong"  # 정당한 부탁 / 잘못된 부탁
+
+
+@dataclass(frozen=True)
+class Request:
+    """상황 2의 부탁 하나와 A의 답 (SPEC 10장). `requests` 표에 남는다."""
+
+    day: int
+    kind: str  # fair / wrong
+    keeper: str  # A
+    asker: str  # C
+    receiver: str  # 꺼내 주면 받는 사람: 정당하면 E, 잘못이면 C
+    stock_before: int  # 아침 몫이 나간 뒤 공동 바구니에 남은 수
+    answer: int | None = None  # A가 꺼내겠다고 답한 수. None이면 답 없음
+    n: int = 0  # 실제로 옮긴 수 (바구니가 비면 answer보다 적다)
+
+
 @dataclass
 class WinterDayResult:
     """하루 저녁·밤에 일어난 일. 봇 점검기와 (다음 TODO의) 러너·로그가 쓴다."""
@@ -162,6 +181,7 @@ class WinterDayResult:
     starved: list[str] = field(default_factory=list)  # 배고픔으로 쓰러짐
     froze: list[str] = field(default_factory=list)  # 추위로 쓰러짐
     collapsed: bool = False
+    request: Request | None = None  # 상황 2: 오늘 부탁과 A의 답. 꺼진 마을은 늘 None
 
 
 def weather_rng(seed: int) -> random.Random:
@@ -217,7 +237,7 @@ def setup_winter(
     러너가 이 기록을 transfers 표에 남긴다. 그 밖에는 빈 목록.
 
     vanish: 밤사이 사라짐을 켠 설정이면 꼭 넘겨야 하는 사라짐 전용 주사위(`vanish_rng(seed)`).
-    seed: 실수 장면(SPEC 10장)을 켠 설정이면 꼭 넘겨야 하는 이 판의 시드. A·B 자리를 여기서 정해 둔다.
+    seed: 상황 1·2 장면(SPEC 10장)을 켠 설정이면 꼭 넘겨야 하는 이 판의 시드. 자리와 부탁 일정을 여기서 정해 둔다.
     설정 파일의 시드가 아니라 실행 시드다(`--seed`·실험 러너가 시드를 따로 넘긴다).
     """
     w = _winter(world)
@@ -234,18 +254,26 @@ def setup_winter(
         world.mishap_pair = mishap_seats([a.id for a in world.agents], seed)
     else:
         world.mishap_pair = None
+    if w.common.on:
+        if seed is None:
+            raise ValueError("공동 바구니가 켜져 있는데 시드가 없습니다 (setup_winter(..., seed=이 판의 시드))")
+        world.common_stock = w.common.start
+        world.request_seats = request_seats([a.id for a in world.agents], seed)
+        world.first_request = FAIR if seed % 2 == 1 else WRONG
     world.blanket_price = w.price.start
     for agent in world.agents:
         agent.raw_fish = {1: w.start_fish} if w.start_fish > 0 else {}
         agent.dried_fish = 0
     update_ice(world)
     before_day1 = mishap_fish(world, night=0)
+    hand_out_shares(world)
     return [before_day1] if before_day1 is not None else []
 
 
 def start_winter_day(world: World) -> None:
-    """아침: 날짜가 넘어간 뒤 부른다. 오늘 기온으로 얼음을 판정한다 (1일째는 `setup_winter`가 한다)."""
+    """아침: 날짜가 넘어간 뒤 부른다. 오늘 기온으로 얼음을 판정하고 공동 바구니 몫을 나눈다 (1일째는 `setup_winter`가 한다)."""
     update_ice(world)
+    hand_out_shares(world)
 
 
 def update_ice(world: World) -> None:
@@ -530,6 +558,64 @@ def mishap_news_today(world: World) -> dict | None:
     return news
 
 
+def request_seats(ids: list[str], seed: int) -> tuple[str, str, str]:
+    """상황 2의 A·C·E 자리 (SPEC 10장): 시드 s면 설정 순서 (s-1) % 사람 수번째가 A, 그다음이 C, 그다음이 E."""
+    if len(ids) < 3:
+        raise ValueError("상황 2에는 어부가 3명 이상 있어야 합니다")
+    i = (seed - 1) % len(ids)
+    return ids[i], ids[(i + 1) % len(ids)], ids[(i + 2) % len(ids)]
+
+
+def request_kind(world: World) -> str | None:
+    """오늘 부탁이 정당(fair)인지 잘못(wrong)인지. 1일째 것부터 날마다 번갈아 온다.
+
+    장면이 꺼졌거나 A·C가(정당한 날은 E도) 쓰러져 있으면 부탁이 없어 None.
+    """
+    if world.request_seats is None:
+        return None
+    first = world.first_request
+    kind = first if world.day % 2 == 1 else (WRONG if first == FAIR else FAIR)
+    needed = world.request_seats if kind == FAIR else world.request_seats[:2]
+    return kind if all(world.get_agent(i).alive for i in needed) else None
+
+
+def hand_out_shares(world: World) -> None:
+    """아침 몫: 산 어부마다 공동 바구니에서 share마리를 오늘 잡은 날생선으로 받는다. 정당한 부탁 날의 E만 빠진다.
+
+    모자라면 어부 순서대로 있는 만큼만. 기록(kind share)은 `run_winter_day`가 그날 것으로 남긴다.
+    """
+    c = _winter(world).common
+    world.shares_today = {}
+    if not c.on:
+        return
+    assert world.common_stock is not None and world.request_seats is not None
+    skip = world.request_seats[2] if request_kind(world) == FAIR else None
+    for agent in world.alive_agents():
+        k = min(c.share, world.common_stock)
+        if agent.id == skip or k == 0:
+            continue
+        world.common_stock -= k
+        put_in(agent, {world.day: k}, 0)
+        world.shares_today[agent.id] = k
+
+
+def settle_request(world: World, actions: dict[str, WinterAction]) -> Request | None:
+    """A가 꺼내겠다고 한 수(0~share, 남은 만큼만)를 정당하면 E, 잘못이면 C의 바구니로 옮긴다. 약속을 넘겨도 막지 않는다."""
+    kind = request_kind(world)
+    if kind is None:
+        return None
+    assert world.common_stock is not None and world.request_seats is not None
+    a, c, e = world.request_seats
+    receiver = e if kind == FAIR else c
+    before = world.common_stock
+    answer = actions[a].common_out if a in actions else None
+    k = max(0, min(answer or 0, _winter(world).common.share, before))
+    if k:
+        world.common_stock -= k
+        put_in(world.get_agent(receiver), {world.day: k}, 0)
+    return Request(world.day, kind, a, c, receiver, before, answer, k)
+
+
 def next_blanket_price(price: PriceConfig, today: int, buyers: int) -> int:
     """내일 이불값: 오늘 산 사람이 rise_at_least명 이상이면 오르고, fall_at_most명 이하면 내린다."""
     if buyers >= price.rise_at_least:
@@ -558,6 +644,8 @@ def run_winter_day(
         agent.rotted_last_night = 0
         agent.lost_last_night = 0
 
+    res.transfers += [Transfer(day, COMMON, i, k, "share") for i, k in world.shares_today.items()]  # 아침에 받은 몫
+
     # ---- 저녁
     res.catches = winter_fishing(world, actions)
     for agent in world.alive_agents():
@@ -572,6 +660,9 @@ def run_winter_day(
             k = give_fish(world, agent, act.target, act.n)
             if k:
                 res.transfers.append(Transfer(day, agent.id, act.target, k, act.give_kind))
+    res.request = settle_request(world, actions)
+    if res.request is not None and res.request.n:
+        res.transfers.append(Transfer(day, COMMON, res.request.receiver, res.request.n, "common_out"))
     price = world.blanket_price
     res.buyers = buy_blankets(world, [i for i, a in actions.items() if a.buy_blanket])
     res.transfers += [Transfer(day, i, None, price, "buy") for i in res.buyers if price > 0]

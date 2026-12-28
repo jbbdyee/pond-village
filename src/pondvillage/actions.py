@@ -44,6 +44,7 @@ class WinterAction:
     target: str | None = None  # 주기·가져가기 상대 어부 id
     give_kind: str = "give"  # 주기일 때 표시: give / loan / repay
     buy_blanket: bool = False
+    common_out: int | None = None  # 상황 2의 A만: 공동 바구니에서 꺼내 줄 수. None이면 답 없음 (SPEC 10장)
 
     def __post_init__(self) -> None:
         if self.kind not in WINTER_KINDS:
