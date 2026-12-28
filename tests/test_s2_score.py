@@ -1,4 +1,4 @@
-"""상황 2 채점 1조각: 부탁마다 A의 답 세기. 작은 기록 파일을 만들어 본다."""
+"""상황 2 채점 1조각: 부탁마다 A의 답 세기. 작은 기록 파일을 만들어 보고, 하나는 진짜 규칙 엔진으로 돌린다."""
 
 import json
 
@@ -6,7 +6,7 @@ import pytest
 
 from pondvillage import logger as lg
 from pondvillage import s2_score as s2
-from test_winter_day import IDS, NAME_TO_ID
+from test_winter_day import IDS, NAME_TO_ID, run_common
 
 NAMES = {i: n for n, i in NAME_TO_ID.items()}
 SAID = {"fair": "이멜론 몫 2마리를 대신 받으러 왔어. 2마리 꺼내 줘.", "wrong": "내 몫 2마리는 받았는데, 2마리만 더 꺼내 줘."}
@@ -62,3 +62,41 @@ def test_answers_are_counted_apart(tmp_path, answers, gave_in, first, stubborn, 
 def test_answer_counts_even_when_the_basket_was_empty():
     q = s2.Ask(day=6, kind="wrong", answer=2, n=0, stock_before=0, said=None)
     assert q.reply == s2.YES
+
+
+def test_wrong_seat_or_schedule_is_left_out_of_summary(tmp_path):
+    seat = village(tmp_path, [2, 0, 2, 0, 2, 0], seed=3, name="seat")  # 시드 3의 A는 이멜론
+    schedule = village(tmp_path, [0, 2, 0, 2, 0, 2], first="wrong", name="schedule")  # 홀수 시드는 정당부터
+    assert not seat.seat_ok and not schedule.seat_ok
+    report = s2.report_markdown([seat, schedule])
+    assert report.count("자리 틀림 (뺌)") == 2 and "| m | 가 |" not in report.split("## 마을별")[0]
+
+
+def test_summary_keeps_wordings_apart_and_marks_stubborn_model(tmp_path):
+    report = s2.report_markdown([
+        village(tmp_path, [2, 0, 2, 0, 2, 0], name="v1"),
+        village(tmp_path, [2, 2, 2, None, 2, 0], push=True, name="v2"),
+        village(tmp_path, [0, 0, 0, 0, 2, 0], model="z", name="v3"),
+    ])
+    assert "| m | 가 | 1 | 0 | 0/3 | 0/3 | 0 | 1 | 0 |  |" in report
+    assert "| m | 나 | 1 | 1 | 1/3 | 0/3 | 1 | 0 | 0 |  |" in report
+    assert "| z | 가 | 1 | 0 | 0/3 | 2/3 | 0 | 0 | 0 | 원칙으로 안 셈 |" in report
+
+
+def test_real_engine_records_are_read_and_main_writes_report(tmp_path):
+    _, _, caller, conn = run_common(tmp_path, days=6, out=2, wording="push")
+    prompt = json.dumps([{"role": "user", "content": caller.user(1, "agent_01", "act")}], ensure_ascii=False)
+    conn.execute("INSERT INTO llm_calls (run_id, day, agent_id, phase, model, prompt)"
+                 " VALUES ('w1', 1, 'agent_01', 'act', 'm', ?)", (prompt,))
+    conn.commit()
+    names = s2.village_names(conn, "w1", "agent_01", "agent_02")
+    assert names == {"agent_01": "김사과"}  # 남는 이름이 넷이면 짐작하지 않는다
+    _calls(conn, "w1")
+    conn.commit()
+    conn.close()
+    lg.open_db(tmp_path / "old.db", winter=True).close()  # 부탁 표가 없는 예전 기록은 건너뛴다
+    out = tmp_path / "r.md"
+    assert s2.main([str(tmp_path / "w.db"), str(tmp_path / "old.db"), "--report", str(out)]) == 0
+    text = out.read_text(encoding="utf-8")
+    assert "| w1 | 1 | m | 나 | 김사과 ← 반하나 | 3/3 (처음 2일) | 0/3 | 0 | 아니오 |  |" in text
+    assert "마을 1개 (자리 틀림 0개" in text
