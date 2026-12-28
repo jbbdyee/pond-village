@@ -90,7 +90,8 @@ def _mishap_texts(world: World, agent_id: str) -> tuple[str, str | None, str] | 
     if news is None:
         return None
     victim = world.get_agent(news["victim"]).name
-    return memory.mishap_texts(victim, news["n"], news["raw_only"], agent_id == news["culprit"])
+    return memory.mishap_texts(victim, news["n"], news["raw_only"], agent_id == news["culprit"],
+                               no_witness_line=world.config.winter.mishap.no_witness_line)
 
 
 def _notice(world: World, agent_id: str, m: Morning, estimate: int, yesterday: int | None) -> str:

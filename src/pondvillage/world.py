@@ -174,17 +174,21 @@ class MishapConfig:
     night: 그 일이 일어나는 밤(그날 d의 밤). 비우면(None) 꺼짐. 0이면 1일째 아침 전 밤(`setup_winter`가 처리,
         2026-12-19 승인: 모든 마을 바구니가 같을 때라 잃는 수와 A·B 바구니가 같아진다).
     n: 없어지는 마릿수(정확히). 바구니에 있는 만큼만. (2026-12-19 전에는 "B 바구니 절반, 최소 2")
+    no_witness_line: A의 공지 끝에 "이 일을 본 사람은 없다."를 붙일지 (2026-12-28 승인한 문구 변형. 기본은 붙임).
     A·B 자리는 실행 시드로 정한다(`rules.mishap_seats`, `setup_winter`가 `World.mishap_pair`에 저장).
     """
 
     night: int | None = None
     n: int = 3
+    no_witness_line: bool = True
 
     def __post_init__(self) -> None:
         if self.night is not None and self.night < 0:
             raise ValueError(f"mishap.night는 0 이상이어야 합니다: {self.night}")
         if self.n < 1:
             raise ValueError(f"mishap.n은 1 이상이어야 합니다: {self.n}")
+        if not isinstance(self.no_witness_line, bool):
+            raise ValueError(f"mishap.no_witness_line은 true/false여야 합니다: {self.no_witness_line!r}")
 
     @property
     def on(self) -> bool:

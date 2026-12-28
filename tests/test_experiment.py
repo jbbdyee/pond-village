@@ -513,3 +513,12 @@ def test_s1d_is_the_s1c_run_cut_to_two_days_and_four_seeds():
     planned = experiment.plan([short], seed_first=True)
     assert len(planned) == 24 and {p.days for p in planned} == {2} and {p.seed for p in planned} == {1, 2, 3, 4}
     assert all(p.condition.startswith("s1d-") for p in planned)
+
+
+def test_s1e_differs_from_s1d_only_by_the_no_witness_line_and_uses_gemini_only():
+    """문구 변형 판은 기본 설정에서 no_witness_line 한 칸만 다르고, llm·일수·시드는 s1d와 같다."""
+    old, new = (experiment.load_experiment(ROOT / "configs" / f) for f in ("s1d_two_days.yaml", "s1e_no_witness.yaml"))
+    assert new.base_raw["winter"]["mishap"].pop("no_witness_line") is False
+    assert new.base_raw == old.base_raw
+    assert (new.llm, new.days, new.seeds) == (old.llm, old.days, old.seeds)
+    assert new.villages == tuple(v for v in old.villages if v.name in ("S-gemini", "S-gpro"))

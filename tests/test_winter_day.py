@@ -471,6 +471,21 @@ def test_rules_text_says_nothing_about_mishaps():
         assert word not in rules_text
 
 
+def test_no_witness_line_off_removes_only_that_sentence(tmp_path):
+    """문구 변형(2026-12-28): 끄면 A의 질문지에서 그 한 문장만 빠지고, 첫 마디의 다른 글은 한 글자도 같다."""
+    texts = {}
+    for on in (True, False):
+        raw = winter_raw()
+        raw["winter"]["mishap"] = {"night": 0, "no_witness_line": on}
+        (tmp_path / str(on)).mkdir()
+        _, _, caller, conn = run_fake(tmp_path / str(on), days=1, raw=raw)
+        texts[on] = {i: caller.user(1, i, "say") for i in IDS}
+        conn.close()
+    assert "이 일을 본 사람은 없다" in texts[True]["agent_01"]
+    assert texts[False]["agent_01"] == texts[True]["agent_01"].replace(" 이 일을 본 사람은 없다.", "")
+    assert all(texts[False][i] == texts[True][i] for i in IDS if i != "agent_01")
+
+
 def test_mishap_texts_say_fish_when_dried_mixed():
     news, secret, line = memory.mishap_texts("반하나", 3, raw_only=False, is_culprit=True)
     assert "생선 3마리가 물에 빠져" in secret and "날생선" not in secret
