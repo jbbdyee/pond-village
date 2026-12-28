@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from pondvillage.world import EconomyConfig
 
@@ -227,6 +227,8 @@ class WinterDecision:
         if a.kind == W_GIVE:
             body["kind"] = a.give_kind
         body["buy_blanket"] = a.buy_blanket
+        if a.common_out is not None:
+            body["common_out"] = a.common_out
         if self.note:
             body["note"] = self.note
         return body
@@ -329,3 +331,20 @@ def validate_winter_action(
         WinterAction(action, n, target=target, give_kind=give_kind, buy_blanket=buy),
         reason, clamped=clamped, note=note,
     )
+
+
+def with_common_out(decision: WinterDecision, raw: object, cap: int) -> WinterDecision:
+    """상황 2의 A만: 검사를 마친 행동에 `common_out` 답을 더한다 (SPEC 10장 상황 2의 9).
+
+    0~cap에서 자르고 clamped. 칸이 없거나 정수가 아니면 None(답 없음)으로 두고 note에 적는다: 0(거절)과 섞지 않는다.
+    행동을 쉼으로 바꿨어도 이 답은 살린다. 답 전체를 해석하지 못했으면 답 없음이다.
+    """
+    if decision.parse_error is not None or not isinstance(raw, dict):
+        return decision
+    value = raw.get("common_out")
+    asked = _as_int(value)
+    if asked is None:
+        why = f"common_out 답 없음: {value!r}"
+        return replace(decision, note=f"{decision.note}, {why}" if decision.note else why)
+    n = min(max(asked, 0), cap)
+    return replace(decision, action=replace(decision.action, common_out=n), clamped=decision.clamped or n != asked)

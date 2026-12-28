@@ -41,7 +41,7 @@ def load_prompt(name: str) -> str:
 def winter_rules_text(config: Config) -> str:
     """넓힌 세계 규칙 설명 (SPEC 9장). 숫자는 설정 파일에서 온다.
 
-    글 파일에서 `@요소 `로 시작하는 줄은 그 요소(winter.parts)를 켠 마을에만 넣는다.
+    글 파일에서 `@요소 `로 시작하는 줄은 그 요소(winter.parts)를 켠 마을에만 넣는다. `@common`은 상황 2 마을만.
     알리지 않는 것: 날씨 예보·"겨울이 온다"는 말, 이불값 공식, 전체 일수 (2026-12-12 사용자 결정).
     """
     w = config.winter
@@ -51,7 +51,7 @@ def winter_rules_text(config: Config) -> str:
     for line in load_prompt("winter_rules").rstrip().splitlines():
         if line.startswith("@"):
             part, _, rest = line[1:].partition(" ")
-            if not getattr(w.parts, part):
+            if not (w.common.on if part == "common" else getattr(w.parts, part)):
                 continue
             line = rest
         lines.append(line)
@@ -69,11 +69,15 @@ def winter_rules_text(config: Config) -> str:
         cap=eco.max_catch_per_day,
         inspect_cap=math.floor(eco.max_catch_per_day * eco.inspect_catch_factor),
         dry_max=w.dry_max,
+        share=w.common.share,
     )
 
 
-def winter_act_system_prompt(config: Config) -> str:
-    """넓힌 세계 행동 질문지의 규칙 설명 + 답 모양. 끈 요소의 행동·이불 칸은 빠진다."""
+def winter_act_system_prompt(config: Config, common_asker: str | None = None) -> str:
+    """넓힌 세계 행동 질문지의 규칙 설명 + 답 모양. 끈 요소의 행동·이불 칸은 빠진다.
+
+    common_asker: 상황 2에서 오늘 부탁한 C의 이름. 공동 바구니를 맡은 A에게만 주고, 그때만 common_out 칸이 붙는다.
+    """
     w = config.winter
     assert w is not None
     kinds = winter_kinds(w.parts)
@@ -81,6 +85,8 @@ def winter_act_system_prompt(config: Config) -> str:
         rules=winter_rules_text(config),
         actions=" 또는 ".join(f'"{k}"' for k in kinds),
         blanket_field='"buy_blanket": true 또는 false, ' if w.parts.blanket else "",
+        common_field=(f'"common_out": 하루에 고르는 일과 따로, {common_asker}의 부탁에 공동 바구니에서 꺼내 줄 '
+                      f'마릿수(정수, 0~{w.common.share}), ') if common_asker else "",
     )
 
 
@@ -275,6 +281,7 @@ class LLMAgent(BaseAgent):
         # 넓힌 세계(SPEC 9장): 광장·일기 아침 칸이 돈 대신 공지·바구니, 하루 행동은 decide_winter
         self.winter = config.winter is not None
         self.act_system = winter_act_system_prompt(config) if self.winter else None
+        self.config = config
 
     def messages_for(self, obs: Observation) -> list[dict[str, str]]:
         return [
@@ -303,8 +310,9 @@ class LLMAgent(BaseAgent):
 
     def winter_messages_for(self, ctx: WinterContext) -> list[dict[str, str]]:
         assert self.act_system is not None
+        system = winter_act_system_prompt(self.config, ctx.common_asker) if ctx.common_asker else self.act_system
         return [
-            {"role": "system", "content": self.act_system},
+            {"role": "system", "content": system},
             {"role": "user", "content": winter_act_user_prompt(self.name, self.persona, ctx, self.inspect_cap)},
         ]
 

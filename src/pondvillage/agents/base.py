@@ -69,6 +69,7 @@ class WinterContext:
     heard: str
     neighbors: tuple[str, ...]  # 살아 있는 이웃 이름
     exact_stock: int | None = None  # 연못을 확인한 어부에게 다시 물을 때만
+    common_asker: str | None = None  # 상황 2의 A만: 오늘 부탁한 C의 이름. 있으면 common_out도 묻는다
 
 
 @dataclass(frozen=True)

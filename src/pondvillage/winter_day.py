@@ -25,6 +25,7 @@ from dataclasses import dataclass, field, replace
 from pondvillage import memory, rules
 from pondvillage.actions import (
     GIVE_KINDS, W_DRY, W_FISH, W_TAKE, WinterDecision, validate_winter_action, winter_kinds,
+    with_common_out,
 )
 from pondvillage.agents.base import BaseAgent, WinterContext
 from pondvillage.runner import (
@@ -94,7 +95,25 @@ def _mishap_texts(world: World, agent_id: str) -> tuple[str, str | None, str] | 
                                no_witness_line=world.config.winter.mishap.no_witness_line)
 
 
-def _notice(world: World, agent_id: str, m: Morning, estimate: int, yesterday: int | None) -> str:
+def _common_texts(world: World) -> dict[str, tuple[str, str]]:
+    """상황 2 아침에 어부마다 볼 (공지 줄, 기억 줄). 저녁이면 남은 수가 바뀌므로 아침에 한 번만 만든다."""
+    if world.request_seats is None:
+        return {}
+    a, c, e = world.request_seats
+    names, shares = _names(world), world.shares_today
+    texts = {
+        i.id: memory.common_texts(
+            share=world.config.winter.common.share, my_share=shares.get(i.id, 0), asker=names[c], owner=names[e],
+            kind=rules.request_kind(world), is_keeper=i.id == a, is_owner=i.id == e,
+            stock=world.common_stock, asker_share=shares.get(c, 0),
+        )
+        for i in world.alive_agents()
+    }
+    return {i: t for i, t in texts.items() if t is not None}
+
+
+def _notice(world: World, agent_id: str, m: Morning, estimate: int, yesterday: int | None,
+            common: str | None = None) -> str:
     w = world.config.winter
     assert w is not None
     mishap = _mishap_texts(world, agent_id)
@@ -113,6 +132,7 @@ def _notice(world: World, agent_id: str, m: Morning, estimate: int, yesterday: i
         show_cause=w.show_loss_cause,
         news=mishap[0] if mishap else None,
         secret=mishap[1] if mishap else None,
+        common=common,
     )
 
 
@@ -132,11 +152,15 @@ def _act_phase(
     kinds = winter_kinds(w.parts)
     inspect_cap = math.floor(eco.max_catch_per_day * eco.inspect_catch_factor)
 
+    # 상황 2: 오늘 부탁이 있으면 공동 바구니를 맡은 A에게만 common_out도 묻는다
+    keeper, asker = world.request_seats[:2] if rules.request_kind(world) else (None, None)
+
     def check(raw: object, actor: str, cap: int, allow_inspect: bool) -> WinterDecision:
-        return validate_winter_action(
+        d = validate_winter_action(
             raw, actor, name_to_id, alive_ids, kinds=kinds, cap=cap, dry_max=w.dry_max,
             blanket_on=w.parts.blanket, frozen=world.frozen, allow_inspect=allow_inspect,
         )
+        return with_common_out(d, raw, w.common.share) if actor == keeper else d
 
     turns: list[WinterTurn] = []
     for agent in by_model(alive):
@@ -148,6 +172,7 @@ def _act_phase(
             memory=memory.memory_text(agent, world.day - 1, trust_names=_trust_names(world, agent.id)),
             heard=memory.heard_text(messages, agent.id, names),
             neighbors=tuple(a.name for a in alive if a.id != agent.id),
+            common_asker=names[asker] if agent.id == keeper else None,
         )
         first = check(brain.decide_winter(ctx), agent.id, eco.max_catch_per_day, allow_inspect=True)
         if not first.inspect:
@@ -164,6 +189,7 @@ def _remember(
     world: World,
     day: WinterDay,
     messages: list[memory.PlazaMessage],
+    common: dict[str, tuple[str, str]],
 ) -> None:
     """오늘 행동한 어부 전원(오늘 쓰러진 어부 포함)의 기억에 하루 사실 한 줄 + 광장에서 들은 말."""
     w = world.config.winter
@@ -186,6 +212,8 @@ def _remember(
         raw_eve, dried_eve = day.evening.get(agent.id, (0, 0))
         temp = day.temperature
         mishap = _mishap_texts(world, agent.id)
+        q = res.request
+        told = q is not None and (agent.id == q.keeper or (agent.id == q.receiver and q.kind == rules.FAIR))
         facts = memory.WinterDayFacts(
             day=world.day,
             temperature=temp,
@@ -218,6 +246,8 @@ def _remember(
             fallen_names=tuple(names[i] for i in fallen if i != agent.id),
             show_cause=w.show_loss_cause,
             mishap_line=mishap[2] if mishap else None,
+            common_line=common[agent.id][1] if agent.id in common else None,
+            common_result=memory.common_result(names[q.asker], q.answer, q.n, agent.id == q.keeper) if told else None,
         )
         memory.remember(agent, world.day, memory.describe_winter_day(facts))
         plaza = memory.describe_plaza(world.day, messages, agent.id, names)
@@ -242,7 +272,9 @@ def run_day(
     # 1. 아침 공지 (추정치 주사위는 예전 마을과 같은 것을 쓴다)
     estimate = morning_estimate(stock_start, world.config.pond.estimate_noise, estimate_rng)
     morning = _morning(world)
-    notices = {i: _notice(world, i, m, estimate, yesterday_total) for i, m in morning.items()}
+    common = _common_texts(world)
+    notices = {i: _notice(world, i, m, estimate, yesterday_total, common.get(i, (None,))[0])
+               for i, m in morning.items()}
 
     # 2. 광장
     says = []
@@ -272,7 +304,7 @@ def run_day(
     )
 
     # 6. 기억 + 일기
-    _remember(world, day, messages)
+    _remember(world, day, messages, common)
     diaries = _diary_phase(world, agents)
 
     fallen = res.starved + res.froze

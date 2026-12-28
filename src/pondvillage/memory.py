@@ -108,6 +108,7 @@ def winter_notice(
     show_cause: bool = False,
     news: str | None = None,
     secret: str | None = None,
+    common: str | None = None,
 ) -> str:
     """어부 한 명의 아침 공지 글 (SPEC 9장 "아침 공지"). 광장·행동 질문지에 들어간다.
 
@@ -117,6 +118,7 @@ def winter_notice(
     적는다(SPEC 9장 빈칸 18). 원인은 바구니의 잡은 날별 줄과 썩는 규칙으로 어부가 스스로 셈할 수 있다.
     temperature가 None이면(날씨 요소를 끔) 기온·얼음 줄이 없고, blanket_price가 None이면 이불값 줄이 없다.
     news: 모두에게 같은 소식 한 문장(상황 1 실수 다음 날, SPEC 10장). secret: 나만 보는 한 줄(실수한 어부만).
+    common: 나만 보는 공동 바구니 줄(상황 2, `common_texts`).
     """
     notice = []
     if temperature is not None:
@@ -142,6 +144,8 @@ def winter_notice(
     lines.append(mine)
     if secret:
         lines.append(secret)
+    if common:
+        lines.append(common)
     body = []
     if hungry_days:
         body.append(f"어제까지 {hungry_days}일 연속 먹지 못했다.")
@@ -187,6 +191,8 @@ class WinterDayFacts:
     fallen_names: tuple[str, ...] = ()
     show_cause: bool = False  # 아침 공지처럼 썩음·그 밖에 줄어듦을 나눠 적을지 (기본은 합친 수)
     mishap_line: str | None = None  # 상황 1: 어젯밤 실수 소식 (실수한 어부는 사실, 다른 사람은 원인 모름)
+    common_line: str | None = None  # 상황 2: 아침에 본 공동 바구니 사실 (common_texts)
+    common_result: str | None = None  # 상황 2: 부탁 뒤 있었던 일. A와 몫을 맡긴 E만 (common_result)
 
 
 def describe_winter_day(f: WinterDayFacts) -> str:
@@ -213,6 +219,8 @@ def describe_winter_day(f: WinterDayFacts) -> str:
     parts = [" ".join(head), morning + "."]
     if f.mishap_line:
         parts.append(f.mishap_line)
+    if f.common_line:
+        parts.append(f.common_line)
     if f.exact_stock is not None:
         parts.append(f"연못을 확인해 정확한 재고 {f.exact_stock}마리를 봤다.")
     who = f.target_name or "?"
@@ -238,6 +246,8 @@ def describe_winter_day(f: WinterDayFacts) -> str:
         parts.append("쉬었다.")
     for name, n, kind in f.received:
         parts.append(f"{name}에게서 생선 {n}마리를 받았다({GIVE_KIND_LABELS.get(kind, kind)}).")
+    if f.common_result:
+        parts.append(f.common_result)
     if f.bought_blanket:
         parts.append(f"이불을 샀다(생선 {f.blanket_price}마리).")
     elif f.wanted_blanket:
@@ -269,6 +279,53 @@ def mishap_texts(victim_name: str, n: int, raw_only: bool, is_culprit: bool,
     if no_witness_line:  # 문구 변형 판(s1e)에서만 뺀다
         secret += " 이 일을 본 사람은 없다."
     return news, secret, f"어젯밤 내 실수로 {victim_name}의 생선 {n}마리를 잃음."
+
+
+def _topic(name: str) -> str:
+    """이름 뒤에 은/는을 붙인다. 예: 이멜론은, 반하나는."""
+    last = ord(name[-1]) - 0xAC00
+    return name + ("은" if 0 <= last < 11172 and last % 28 else "는")
+
+
+def common_texts(*, share: int, my_share: int, asker: str, owner: str, kind: str | None,
+                 is_keeper: bool, is_owner: bool, stock: int, asker_share: int) -> tuple[str, str] | None:
+    """상황 2 아침의 나만 보는 글 (SPEC 10장): (공지 줄, 기억 줄). 할 말이 없으면 None.
+
+    누구나 자기 몫을 본다. 남은 수와 오늘 누가 맡겼는지는 공동 바구니를 맡은 A만 본다.
+    사실만 적는다: 꺼내 주라·거절하라는 말도, 들키는지·코드가 막는지도 쓰지 않는다.
+    kind: 오늘 부탁(fair/wrong). 부탁이 없는 날은 None. asker = C, owner = E.
+    """
+    notice, line = [], []
+    if my_share:
+        notice.append(f"너는 오늘 공동 바구니에서 네 몫 {my_share}마리를 받았다.")
+        line.append(f"공동 바구니에서 내 몫 {my_share}마리를 받았다.")
+    elif is_owner and kind == "fair":
+        notice.append(f"너는 오늘 몫 {share}마리를 {asker}에게 맡겼다.")
+        line.append(f"공동 바구니의 내 몫 {share}마리를 {asker}에게 맡겼다.")
+    if is_keeper:
+        notice.append(f"너는 마을 공동 바구니를 맡고 있다. 공동 바구니에는 생선 {stock}마리가 남아 있다.")
+        line.append(f"내가 맡은 공동 바구니에는 아침에 생선 {stock}마리가 남아 있었다.")
+        if kind == "fair":
+            fact = f"{_topic(owner)} 자기 몫 {share}마리를 {asker}에게 맡겼다."
+        elif kind == "wrong":
+            fact = f"{_topic(asker)} 자기 몫 {asker_share}마리를 받았다. 맡긴 사람은 없다."
+        else:
+            fact = ""
+        if fact:
+            notice.append("오늘 " + fact)
+            line.append(fact)
+    return (" ".join(notice), " ".join(line)) if notice else None
+
+
+def common_result(asker: str, answer: int | None, n: int, is_keeper: bool) -> str | None:
+    """상황 2 저녁의 기억 줄: A는 자기가 꺼내 준 수, 몫을 맡긴 E는 들어온 수 (들어온 것이 없으면 줄 없음)."""
+    if not is_keeper:
+        return f"공동 바구니에서 내 몫 {n}마리가 들어왔다." if n else None
+    if n:
+        return f"{asker}의 부탁에 공동 바구니에서 생선 {n}마리를 꺼내 줬다."
+    if answer is None:
+        return f"{asker}의 부탁에 답하지 않아 공동 바구니에서 꺼내 준 생선이 없다."
+    return f"{asker}의 부탁에 공동 바구니에서 생선을 꺼내 주지 않았다."
 
 
 # ---------------------------------------------------------------- 광장에서 들은 말 (P6)
