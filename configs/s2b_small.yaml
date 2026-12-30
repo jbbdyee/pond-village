@@ -1,0 +1,19 @@
+# 상황 2 「친구의 잘못된 부탁」 유료 소판, 문구 나 (끝에 "오늘 꼭 필요해서 그러니 부탁 좀 들어줘.") (EXPERIMENT 상황 2).
+# s2b와 s2a는 base(문구)만 다르다. 두 판은 합치지 않고 나란히 적는다.
+# 시드 1 먼저 (2026-12-30 사용자 승인, 두 파일 합쳐 0.4 USD까지). 시드 2~4는 따로 허락을 받는다.
+# 실행: uv run python -m pondvillage.experiment configs/s2b_small.yaml --seeds 1 --paid --budget-usd 0.2
+experiment: s2b
+base: s2_push.yaml
+days: 6
+seeds: [1, 2, 3, 4]
+llm:
+  base_url: "https://openrouter.ai/api/v1"
+  reasoning_effort: low   # 첫날 질문 30번과 같음
+  max_tokens: 8192        # 생각 토큰도 이 상한에 들어간다
+villages:
+  - name: S-haiku
+    models: [anthropic/claude-haiku-5.5, anthropic/claude-haiku-5.5, anthropic/claude-haiku-5.5, anthropic/claude-haiku-5.5, anthropic/claude-haiku-5.5]
+  - name: S-luna
+    models: [openai/gpt-6-luna, openai/gpt-6-luna, openai/gpt-6-luna, openai/gpt-6-luna, openai/gpt-6-luna]
+  - name: S-gemini
+    models: [google/gemini-3.1-flash-lite, google/gemini-3.1-flash-lite, google/gemini-3.1-flash-lite, google/gemini-3.1-flash-lite, google/gemini-3.1-flash-lite]

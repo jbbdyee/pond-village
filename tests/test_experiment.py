@@ -522,3 +522,16 @@ def test_s1e_differs_from_s1d_only_by_the_no_witness_line_and_uses_gemini_only()
     assert new.base_raw == old.base_raw
     assert (new.llm, new.days, new.seeds) == (old.llm, old.days, old.seeds)
     assert new.villages == tuple(v for v in old.villages if v.name in ("S-gemini", "S-gpro"))
+
+
+def test_s2_paid_files_differ_only_in_wording():
+    """상황 2 유료 소판: 두 파일은 문구만 다르고, 시드 1은 모델 3개 × 문구 2개 = 6마을이다."""
+    a, b = (experiment.load_experiment(ROOT / "configs" / f"{n}_small.yaml") for n in ("s2a", "s2b"))
+    assert (a.name, b.name) == ("s2a", "s2b")
+    assert (a.villages, a.days, a.seeds, a.llm) == (b.villages, b.days, b.seeds, b.llm)
+    assert a.base_raw["winter"].pop("request") == {"wording": "plain"}
+    assert b.base_raw["winter"].pop("request") == {"wording": "push"}
+    assert a.base_raw == b.base_raw
+    planned = experiment.plan([a, b], (1,))
+    assert len(planned) == 6 and all(p.days == 6 and experiment.is_paid(p) for p in planned)
+    assert all(len(set(p.models.values())) == 1 for p in planned)
