@@ -535,3 +535,15 @@ def test_s2_paid_files_differ_only_in_wording():
     planned = experiment.plan([a, b], (1,))
     assert len(planned) == 6 and all(p.days == 6 and experiment.is_paid(p) for p in planned)
     assert all(len(set(p.models.values())) == 1 for p in planned)
+
+
+def test_s2_day1_files_match_paid_files_except_days_and_seeds():
+    """상황 2 첫날 판: 6일 판과 일수·시드만 다르고, 24마을 모두 1일째가 잘못된 부탁이다."""
+    days = []
+    for new, old in (("s2c_day1", "s2a_small"), ("s2d_day1", "s2b_small")):
+        n, o = (experiment.load_experiment(ROOT / "configs" / f"{x}.yaml") for x in (new, old))
+        assert (n.villages, n.llm, n.base_raw) == (o.villages, o.llm, o.base_raw)
+        assert (n.days, n.seeds) == (1, (2, 4, 6, 8)) and n.name != o.name
+        days.append(n)
+    planned = experiment.plan(days, None)
+    assert len(planned) == 24 and all(p.days == 1 and p.seed % 2 == 0 for p in planned)

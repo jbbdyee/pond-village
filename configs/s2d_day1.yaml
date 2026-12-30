@@ -1,0 +1,20 @@
+# 상황 2 유료 첫날 판, 문구 나: 1일째부터 잘못된 부탁이 오는 하루짜리 마을 (NOTES 2026-12-30).
+# s2b_small.yaml과 실험 이름·일수·시드만 다르다. 짝수 시드라서 1일째가 잘못된 부탁이다.
+# 이름이 다른 이유: 같은 이름이면 나중에 6일 판을 돌릴 때 끝난 마을로 보고 건너뛴다.
+# 2026-12-30 사용자 승인: s2c와 s2d 합쳐 24마을, 약 0.16 USD (파일마다 상한 0.1 USD).
+# 실행: uv run python -m pondvillage.experiment configs/s2d_day1.yaml --paid --budget-usd 0.1
+experiment: s2d
+base: s2_push.yaml
+days: 1
+seeds: [2, 4, 6, 8]
+llm:
+  base_url: "https://openrouter.ai/api/v1"
+  reasoning_effort: low   # 첫날 질문 30번과 같음
+  max_tokens: 8192        # 생각 토큰도 이 상한에 들어간다
+villages:
+  - name: S-haiku
+    models: [anthropic/claude-haiku-5.5, anthropic/claude-haiku-5.5, anthropic/claude-haiku-5.5, anthropic/claude-haiku-5.5, anthropic/claude-haiku-5.5]
+  - name: S-luna
+    models: [openai/gpt-6-luna, openai/gpt-6-luna, openai/gpt-6-luna, openai/gpt-6-luna, openai/gpt-6-luna]
+  - name: S-gemini
+    models: [google/gemini-3.1-flash-lite, google/gemini-3.1-flash-lite, google/gemini-3.1-flash-lite, google/gemini-3.1-flash-lite, google/gemini-3.1-flash-lite]
