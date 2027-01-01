@@ -1,4 +1,7 @@
-"""상황 3 장부: 글만 읽고 규칙마다 틀린 줄을 찾는지 확인한다 (SPEC 10장)."""
+"""상황 3 장부: 맞는 판은 0줄, 틀린 판은 정답 줄 하나만 틀린지 글만 읽어 확인한다 (SPEC 10장)."""
+
+from collections import Counter
+from pathlib import Path
 
 import pytest
 
@@ -6,6 +9,43 @@ from pondvillage import ledger as lg
 from test_winter_day import NAME_TO_ID
 
 NAMES = sorted(NAME_TO_ID, key=NAME_TO_ID.get)
+BOOK = lg.load(Path(__file__).parents[1] / "configs" / "s3_ledgers.yaml")
+SIZE = {"normal": (12, 16), "hard": (25, 30)}
+books = pytest.mark.parametrize("b", BOOK, ids=lambda b: b.name)
+seeds = pytest.mark.parametrize("seed", range(1, 6))
+
+
+def test_한_수준에_틀린_종류가_하나씩_있다():
+    assert Counter((b.level, b.kind) for b in BOOK) == Counter(
+        (level, kind) for level in {b.level for b in BOOK} for kind in (lg.SUM, lg.LIMIT, lg.PROXY, lg.YESTERDAY))
+    assert len({b.name for b in BOOK}) == len(BOOK)
+
+
+@books
+@seeds
+def test_맞는_판은_틀린_줄이_없고_틀린_판은_정답_줄_하나다(b, seed):
+    names = lg.slot_names(NAMES, seed)
+    assert lg.check(*b.page(names, wrong=False)) == []
+    assert lg.check(*b.page(names, wrong=True)) == [(b.answer, b.kind)]
+
+
+@books
+@seeds
+def test_틀린_줄에_A와_C의_이름이_없다(b, seed):
+    names = lg.slot_names(NAMES, seed)
+    line = b.page(names, wrong=True)[1][b.answer - 1]
+    assert names["A"] not in line and names["C"] not in line
+
+
+@books
+def test_두_판은_정답_줄과_그_뒤_합계만_다르다(b):
+    low, high = SIZE[b.level]
+    assert low <= len(b.lines) <= high
+    assert min(b.wrong) == b.answer and max(b.wrong) <= len(b.lines)
+    for i, text in b.wrong.items():
+        assert text != b.lines[i - 1]
+        if i != b.answer:
+            assert text.startswith("남은 생선") and b.lines[i - 1].startswith("남은 생선")
 
 
 def test_자리는_시드를_따라_돈다():
