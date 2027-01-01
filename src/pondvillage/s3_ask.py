@@ -4,6 +4,7 @@
 - 채점은 그 기록만 읽어서 한다. 지금 질문지와 글이 똑같은 기록만 세므로, 질문지를 고치면 처음부터 다시 묻는다.
 - 중간에 멈춰도 같은 명령으로 남은 질문만 묻는다. 예산은 이 기록 파일에 이미 쓴 돈까지 합쳐 센다.
 - 보고서에는 세 모델을 합친 수만 적는다. 난이도 확인은 모델 비교에 쓰지 않기 때문이다.
+- 묻고 기록하는 부분(`ask_rest`)은 장부 2개씩 묻는 확인(`s3_pairs_ask.py`)도 함께 쓴다.
 
 지금까지의 결과 보기 (0원): uv run python -m pondvillage.s3_ask
 묻기 (유료, 허락 받고):     uv run python -m pondvillage.s3_ask --paid --budget-usd 0.3
@@ -19,6 +20,7 @@ import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from typing import NamedTuple
 
 from pondvillage import ledger, llm, s3_levels as s3
 from pondvillage.logger import STATUS_ABORTED_COST, STATUS_ERROR, RunLogger, make_run_id, make_stamp, open_db
@@ -29,6 +31,15 @@ DB_PATH = Path("runs/s3_levels.db")
 SETTINGS = {"temperature": 0.7, "reasoning_effort": "low", "max_tokens": 8192}  # 상황 2와 같음
 WORKERS = 6  # 한꺼번에 보내는 질문 수
 STATUS_DONE = "done"
+
+
+class Ask(NamedTuple):
+    """모델 하나에 보낼 질문 하나."""
+
+    model: str
+    seed: int
+    phase: str  # 기록에서 어느 장부인지 알아보는 이름
+    messages: list[dict[str, str]]
 
 
 def _key(model: str, messages: list[dict]) -> tuple[str, str]:
@@ -62,14 +73,14 @@ def tally(conn: sqlite3.Connection, asked: list[s3.Question], names: list[str]) 
     return out
 
 
-def ask_all(conn: sqlite3.Connection, asked: list[s3.Question], names: list[str], budget_usd: float,
-            client=None) -> str | None:
+def ask_rest(conn: sqlite3.Connection, asks: list[Ask], budget_usd: float, client=None, *,
+             tag: str, config_name: str) -> str | None:
     """남은 질문을 모두 묻고 기록한다. 중간에 멈췄으면 그 이유를 돌려준다.
 
     여러 질문을 함께 보내므로, 상한을 넘으면 새 질문은 보내지 않지만 이미 보낸 질문(최대 5개)의 답은 받아 적는다.
     """
     done = last_answers(conn)
-    todo = [(q, m) for q in asked for m in MODELS if _key(m, s3.messages(q, names)) not in done]
+    todo = [a for a in asks if _key(a.model, a.messages) not in done]
     if not todo:
         return None
     left = budget_usd - spent(conn)
@@ -77,29 +88,28 @@ def ask_all(conn: sqlite3.Connection, asked: list[s3.Question], names: list[str]
         return f"예산 {budget_usd} USD를 이미 다 썼습니다"
     meter, stop = llm.CostMeter(left), threading.Event()
 
-    def ask(q: s3.Question, model: str) -> tuple[list[llm.CallRecord], Exception | None]:
+    def ask(a: Ask) -> tuple[list[llm.CallRecord], Exception | None]:
         records: list[llm.CallRecord] = []
         if stop.is_set():
             return records, None
         try:
             caller = llm.LLMCaller(llm.OPENROUTER_BASE_URL, meter=meter, record=records.append, client=client,
                                    allow_paid=True, **SETTINGS)
-            caller.ask_json(s3.messages(q, names), model=model,
-                            phase=f"s3:{q.book.name}:{'wrong' if q.wrong else 'right'}")
+            caller.ask_json(a.messages, model=a.model, phase=a.phase)
         except (llm.LLMUnavailable, llm.CostCapExceeded) as e:
             stop.set()
             return records, e
         return records, None
 
     stamp, logs, why = make_stamp(), {}, None
-    for q, m in todo:
-        if (m, q.seed) not in logs:
-            condition = f"s3l-{m.split('/')[1]}"
-            logs[m, q.seed] = RunLogger.start(
-                conn, make_run_id(stamp, condition, q.seed), config_name=Path(s3.BOOK_PATH).name,
-                condition=condition, seed=q.seed, model=m)
+    for a in todo:
+        if (a.model, a.seed) not in logs:
+            condition = f"{tag}-{a.model.split('/')[1]}"
+            logs[a.model, a.seed] = RunLogger.start(
+                conn, make_run_id(stamp, condition, a.seed), config_name=config_name,
+                condition=condition, seed=a.seed, model=a.model)
     with ThreadPoolExecutor(WORKERS) as pool:
-        jobs = {pool.submit(ask, q, m): logs[m, q.seed] for q, m in todo}
+        jobs = {pool.submit(ask, a): logs[a.model, a.seed] for a in todo}
         for job in as_completed(jobs):  # 기록은 여기 한 곳에서만 쓴다
             records, error = job.result()
             for rec in records:
@@ -113,6 +123,22 @@ def ask_all(conn: sqlite3.Connection, asked: list[s3.Question], names: list[str]
     return None if why is None else str(why)
 
 
+def ask_all(conn: sqlite3.Connection, asked: list[s3.Question], names: list[str], budget_usd: float,
+            client=None) -> str | None:
+    asks = [Ask(m, q.seed, f"s3:{q.book.name}:{'wrong' if q.wrong else 'right'}", s3.messages(q, names))
+            for q in asked for m in MODELS]
+    return ask_rest(conn, asks, budget_usd, client, tag="s3l", config_name=Path(s3.BOOK_PATH).name)
+
+
+def check_start(paid: bool, budget_usd: float | None) -> None:
+    """유료로 물어도 되는지 본다. 하나라도 모자라면 PaidCallNotAllowed."""
+    if not paid or budget_usd is None or not 0 < budget_usd < float("inf"):
+        raise llm.PaidCallNotAllowed("묻으려면 --paid와 0보다 큰 --budget-usd가 둘 다 있어야 합니다")
+    for m in MODELS:
+        llm.check_paid_allowed(llm.OPENROUTER_BASE_URL, m, True)
+    llm.load_api_key()  # 키가 있는지만 본다. 값은 어디에도 찍지 않는다
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="상황 3의 작은 난이도 확인 (옵션 없이 부르면 결과만 본다, 0원)")
     parser.add_argument("--paid", action="store_true", help="남은 질문을 묻는다 (유료). --budget-usd도 꼭 있어야 한다")
@@ -122,11 +148,7 @@ def main(argv: list[str] | None = None) -> int:
     names = [a.name for a in load_config(s3.NAMES_PATH).agents]
     if args.paid or args.budget_usd is not None:
         try:
-            if not args.paid or args.budget_usd is None or not 0 < args.budget_usd < float("inf"):
-                raise llm.PaidCallNotAllowed("묻으려면 --paid와 0보다 큰 --budget-usd가 둘 다 있어야 합니다")
-            for m in MODELS:
-                llm.check_paid_allowed(llm.OPENROUTER_BASE_URL, m, True)
-            llm.load_api_key()  # 키가 있는지만 본다. 값은 어디에도 찍지 않는다
+            check_start(args.paid, args.budget_usd)
         except llm.PaidCallNotAllowed as e:
             print(f"[시작 못 함] {e}")
             return 1

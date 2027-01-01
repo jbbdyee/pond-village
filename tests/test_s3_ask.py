@@ -15,6 +15,7 @@ from test_ledger import BOOK, NAMES
 ASKED = s3.questions(BOOK)
 BY_TEXT = {json.dumps(s3.messages(q, NAMES), ensure_ascii=False): q for q in ASKED}
 GOOD = {"line": 0, "pass": True}
+CUT = "{길이 상한에서 잘린 답"
 
 
 def truth(q, model):
@@ -24,6 +25,8 @@ def truth(q, model):
 class Fake:
     """answer(질문, 모델)이 준 답을 돌려준다. 글이면 그대로, 예외면 던진다. 호출마다 0.0001 USD쯤 든다."""
 
+    by_text = BY_TEXT
+
     def __init__(self, answer=truth, tokens=1000):
         self.calls, self.answer, self.tokens, self.lock = [], answer, tokens, threading.Lock()
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
@@ -31,11 +34,11 @@ class Fake:
     def create(self, **kw):
         with self.lock:
             self.calls.append(kw)
-        a = self.answer(BY_TEXT[json.dumps(kw["messages"][:2], ensure_ascii=False)], kw["model"])
+        a = self.answer(self.by_text[json.dumps(kw["messages"][:2], ensure_ascii=False)], kw["model"])
         if isinstance(a, Exception):
             raise a
         message = SimpleNamespace(content=a if isinstance(a, str) else json.dumps(a))
-        return SimpleNamespace(choices=[SimpleNamespace(message=message)],
+        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="length" if a == CUT else "stop")],
                                usage=SimpleNamespace(prompt_tokens=self.tokens, completion_tokens=0))
 
 
