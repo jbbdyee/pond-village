@@ -9,9 +9,12 @@ from pondvillage import ledger as lg
 from test_winter_day import NAME_TO_ID
 
 NAMES = sorted(NAME_TO_ID, key=NAME_TO_ID.get)
-BOOK = lg.load(Path(__file__).parents[1] / "configs" / "s3_ledgers.yaml")
+CONFIGS = Path(__file__).parents[1] / "configs"
+BOOK = lg.load(CONFIGS / "s3_ledgers.yaml")  # 작은 난이도 확인에 쓴 8개
+MORE = lg.load(CONFIGS / "s3_ledgers_more.yaml")  # 마을에 쓰려고 더한 어려움 장부
+ALL = BOOK + MORE
 SIZE = {"normal": (12, 16), "hard": (25, 30)}
-books = pytest.mark.parametrize("b", BOOK, ids=lambda b: b.name)
+books = pytest.mark.parametrize("b", ALL, ids=lambda b: b.name)
 seeds = pytest.mark.parametrize("seed", range(1, 6))
 
 
@@ -19,6 +22,21 @@ def test_한_수준에_틀린_종류가_하나씩_있다():
     assert Counter((b.level, b.kind) for b in BOOK) == Counter(
         (level, kind) for level in {b.level for b in BOOK} for kind in (lg.SUM, lg.LIMIT, lg.PROXY, lg.YESTERDAY))
     assert len({b.name for b in BOOK}) == len(BOOK)
+
+
+def test_더한_장부는_어려움이고_틀린_종류마다_수가_같다():
+    assert {b.level for b in MORE} == {"hard"}
+    assert len(set(Counter(b.kind for b in MORE).values())) == 1 and len({b.kind for b in MORE}) == 4
+    assert len({b.name for b in ALL}) == len({b.lines for b in ALL}) == len(ALL)
+
+
+@pytest.mark.parametrize("b", [b for b in ALL if b.level == "hard"], ids=lambda b: b.name)
+def test_어려움_장부는_줄_수와_취소와_합계_수가_비슷하다(b):
+    assert 26 <= len(b.lines) <= 28
+    assert sum(x.endswith("번 줄 취소") for x in b.lines) == 2
+    assert 6 <= sum(x.startswith("남은 생선") for x in b.lines) <= 7
+    for word in ("대신 받음", "어제 몫"):
+        assert any(word in x for x in b.lines)
 
 
 @books
