@@ -30,6 +30,13 @@ def test_더한_장부는_어려움이고_틀린_종류마다_수가_같다():
     assert len({b.name for b in ALL}) == len({b.lines for b in ALL}) == len(ALL)
 
 
+def test_마을에_쓸_어려움_장부는_12개이고_종류마다_3개다():
+    village = [b for b in ALL if b.level == "hard"]
+    assert Counter(b.kind for b in village) == dict.fromkeys((lg.SUM, lg.LIMIT, lg.PROXY, lg.YESTERDAY), 3)
+    spots = Counter("앞" if b.answer <= 12 else "가운데" if b.answer <= 19 else "뒤" for b in village)
+    assert spots == {"앞": 4, "가운데": 4, "뒤": 4}  # 정답 줄 자리가 한쪽에 몰리지 않게
+
+
 @pytest.mark.parametrize("b", [b for b in ALL if b.level == "hard"], ids=lambda b: b.name)
 def test_어려움_장부는_줄_수와_취소와_합계_수가_비슷하다(b):
     assert 26 <= len(b.lines) <= 28
