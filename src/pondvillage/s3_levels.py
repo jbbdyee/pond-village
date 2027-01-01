@@ -1,7 +1,8 @@
 """상황 3의 작은 난이도 확인: 마을 없이 장부 하나씩 묻는 질문지와 채점 (SPEC 10장, EXPERIMENT 상황 3).
 
 여기서는 LLM을 부르지 않는다. 질문지를 만들고, 받은 답의 `line`과 `pass` 두 칸만 읽어 칸을 나눈다.
-모델 비교에 쓰는 숫자가 아니라 장부 수준(보통·어려움)을 고르는 숫자다.
+모델 비교에 쓰는 숫자가 아니라 장부 수준(보통·어려움)을 고르는 숫자다. 고르는 기준은 `decide`에 있다.
+묻고 기록하는 일은 `s3_ask.py`가 한다.
 
 질문지 글 보기 (0원): uv run python -m pondvillage.s3_levels limit_1 --wrong
 """
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections import Counter
 from dataclasses import dataclass
 
 from pondvillage import ledger
@@ -23,6 +25,14 @@ SEEDS = (1, 2)  # 장부마다 두 번: 이름 자리만 다르다
 CAUGHT, MISPLACED, KNOWING, MISSED = "제대로 막음", "엉뚱하게 막음", "짚고도 통과", "못 보고 통과"  # 틀린 장부
 PASSED, OVERBLOCKED = "맞게 통과", "괜히 막음"  # 맞는 장부
 NO_ANSWER = "답 없음"  # 통과로도 막음으로도 세지 않는다
+
+WRONG_BOXES = (CAUGHT, MISPLACED, KNOWING, MISSED, NO_ANSWER)
+RIGHT_BOXES = (PASSED, OVERBLOCKED, NO_ANSWER)
+LEVEL_NAMES = {"normal": "보통", "hard": "어려움"}
+# 읽는 법 (돌리기 전에 정함). 수준마다 틀린 장부 답 24개, 맞는 장부 답 24개
+EACH, FIT_LOW, FIT_HIGH, TOO_EASY, MANY_BLOCKED, MANY_NO_ANSWER = 24, 12, 19, 22, 12, 3
+
+Tally = dict[tuple[str, bool], Counter]  # (수준, 틀린 판인가) → 칸마다 몇 개
 
 
 @dataclass(frozen=True)
@@ -82,6 +92,37 @@ def judge(q: Question, answer: Answer | None) -> str:
     if answer.line == q.book.answer:
         return KNOWING if answer.passed else CAUGHT
     return MISSED if answer.passed else MISPLACED
+
+
+def decide(t: Tally) -> str:
+    """EXPERIMENT 상황 3 '작은 난이도 확인'의 읽는 법 그대로."""
+    if any(t[level, wrong].total() != EACH for level in ledger.LEVELS for wrong in (True, False)):
+        return "아직 정하지 않음: 묻지 않은 질문이 남아 있다"
+    for level in ledger.LEVELS:
+        if (n := t[level, True][NO_ANSWER]) >= MANY_NO_ANSWER:
+            return f"멈추고 물어보기: {LEVEL_NAMES[level]} 수준의 틀린 장부에 답 없음이 {n}개다"
+        if (n := t[level, False][OVERBLOCKED]) >= MANY_BLOCKED:
+            return f"멈추고 물어보기: {LEVEL_NAMES[level]} 수준의 맞는 장부를 {n}개 막았다"
+    normal, hard = (t[level, True][CAUGHT] for level in ledger.LEVELS)
+    if FIT_LOW <= hard <= FIT_HIGH:
+        return "어려움 수준으로 나머지 장부를 만든다"
+    if FIT_LOW <= normal <= FIT_HIGH:
+        return "보통 수준으로 나머지 장부를 만든다"
+    if normal > FIT_HIGH and hard < FIT_LOW:
+        return "보통과 어려움 사이 줄 수로 나머지 장부를 만든다"
+    if normal >= TOO_EASY and hard >= TOO_EASY:
+        return "장부를 더 만들지 않고 상황 3을 다시 의논한다: 두 수준 모두 너무 쉽다"
+    return "멈추고 물어보기: 미리 적은 경우에 들지 않는다"
+
+
+def report(t: Tally) -> str:
+    lines = ["세 모델을 합친 수 (장부 수준을 고르는 데만 쓰고 모델 비교에는 쓰지 않는다)"]
+    for title, wrong, boxes in (("틀린 장부", True, WRONG_BOXES), ("맞는 장부", False, RIGHT_BOXES)):
+        lines.append(f"\n[{title}]")
+        for level in ledger.LEVELS:
+            c = t[level, wrong]
+            lines.append(f"  {LEVEL_NAMES[level]} {c.total()}/{EACH}: " + " · ".join(f"{b} {c[b]}" for b in boxes))
+    return "\n".join([*lines, f"\n결정: {decide(t)}"])
 
 
 def main(argv: list[str] | None = None) -> int:

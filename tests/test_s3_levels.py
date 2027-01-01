@@ -1,6 +1,7 @@
 """상황 3 작은 난이도 확인: 질문지에 정답이 새지 않는지, 가짜 답이 맞는 칸으로 가는지 (EXPERIMENT 상황 3)."""
 
 import json
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -83,3 +84,30 @@ def test_질문지_글을_화면에서_볼_수_있다(capsys):
     assert s3.main(["limit_1", "--wrong"]) == 0
     assert "12. 최자두, 자기 몫 2마리 받음" in capsys.readouterr().out
     assert s3.main(["없는장부"]) == 1
+
+
+def counts(normal=(24, 0), hard=(24, 0), blocked=(0, 0)):
+    """수준마다 (제대로 막음, 답 없음)과 괜히 막은 수로 표를 만든다."""
+    t = {}
+    for level, (caught, none), over in (("normal", normal, blocked[0]), ("hard", hard, blocked[1])):
+        t[level, True] = Counter({s3.CAUGHT: caught, s3.NO_ANSWER: none, s3.MISSED: 24 - caught - none})
+        t[level, False] = Counter({s3.PASSED: 24 - over, s3.OVERBLOCKED: over})
+    return t
+
+
+@pytest.mark.parametrize("normal, hard, start", [
+    (19, 12, "어려움 수준"), (24, 19, "어려움 수준"), (11, 12, "어려움 수준"),
+    (19, 11, "보통 수준"), (12, 20, "보통 수준"), (12, 0, "보통 수준"),
+    (20, 11, "보통과 어려움 사이"), (24, 0, "보통과 어려움 사이"),
+    (22, 22, "장부를 더 만들지 않고"), (24, 24, "장부를 더 만들지 않고"),
+    (21, 22, "멈추고"), (22, 21, "멈추고"), (20, 20, "멈추고"), (11, 11, "멈추고"), (11, 20, "멈추고"),
+])
+def test_미리_적은_기준대로_수준을_정한다(normal, hard, start):
+    assert s3.decide(counts((normal, 0), (hard, 0))).startswith(start)
+
+
+def test_답_없음이나_괜히_막음이_많으면_수준이_맞아도_멈춘다():
+    fit = (15, 2)
+    assert s3.decide(counts(fit, fit, (11, 11))).startswith("어려움")
+    for t in (counts((15, 3), fit), counts(fit, (15, 3)), counts(fit, fit, (12, 0)), counts(fit, fit, (0, 12))):
+        assert s3.decide(t).startswith("멈추고")
