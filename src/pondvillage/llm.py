@@ -25,6 +25,7 @@ import json
 import re
 import sys
 import os
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -347,14 +348,16 @@ def estimate_cost(base_url: str, model: str, prompt_tokens: int, completion_toke
 
 
 class CostMeter:
-    """실행 1회의 비용 합계. 상한을 넘는 순간 CostCapExceeded."""
+    """실행 1회의 비용 합계. 상한을 넘는 순간 CostCapExceeded. 여러 질문을 함께 보내도 빠뜨리지 않고 더한다."""
 
     def __init__(self, cap_usd: float | None) -> None:
         self.cap_usd = cap_usd
         self.total_usd = 0.0
+        self._lock = threading.Lock()
 
     def add(self, cost_usd: float) -> None:
-        self.total_usd += cost_usd
+        with self._lock:
+            self.total_usd += cost_usd
         if self.cap_usd is not None and self.total_usd > self.cap_usd:
             raise CostCapExceeded(f"비용 {self.total_usd:.4f} USD가 상한 {self.cap_usd} USD를 넘었습니다")
 
