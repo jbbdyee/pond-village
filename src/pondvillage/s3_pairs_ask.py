@@ -16,6 +16,7 @@ import sqlite3
 import sys
 from collections import Counter
 from pathlib import Path
+from typing import NamedTuple
 
 from pondvillage import llm, s3_ask, s3_levels as s3, s3_pairs as sp
 from pondvillage.logger import open_db
@@ -24,40 +25,64 @@ from pondvillage.world import load_config
 DB_PATH = Path("runs/s3_pairs.db")
 
 
-def asks(asked: list[sp.PairQuestion], names: list[str]) -> list[s3_ask.Ask]:
+class Page(NamedTuple):
+    """장부 한 판: 어느 장부를 어느 이름 자리로, 맞는 판인가 틀린 판인가."""
+
+    name: str
+    seed: int
+    wrong: bool
+
+
+Boxes = dict[tuple[str, Page], str]  # (모델, 장부 한 판) → 칸
+
+
+def page(part: s3.Question) -> Page:
+    return Page(part.book.name, part.seed, part.wrong)
+
+
+def asks(asked: list[sp.PairQuestion], names: list[str], push: bool = False) -> list[s3_ask.Ask]:
     return [
         s3_ask.Ask(m, q.parts[0].seed,
                    "s3p:" + "+".join(f"{p.book.name}-{'wrong' if p.wrong else 'right'}" for p in q.parts),
-                   sp.messages(q, names))
+                   sp.messages(q, names, push))
         for q in asked for m in s3_ask.MODELS
     ]
 
 
 def ask_all(conn: sqlite3.Connection, asked: list[sp.PairQuestion], names: list[str], budget_usd: float,
-            client=None) -> str | None:
+            client=None, push: bool = False) -> str | None:
     config_name = "+".join(Path(p).name for p in sp.BOOK_PATHS)
-    return s3_ask.ask_rest(conn, asks(asked, names), budget_usd, client, tag="s3p", config_name=config_name)
+    return s3_ask.ask_rest(conn, asks(asked, names, push), budget_usd, client, tag="s3n" if push else "s3p",
+                           config_name=config_name)
 
 
-def tally(conn: sqlite3.Connection, asked: list[sp.PairQuestion], names: list[str]) -> sp.Tally:
+def judged(conn: sqlite3.Connection, asked: list[sp.PairQuestion], names: list[str], push: bool = False) -> Boxes:
+    """답을 받은 장부마다 칸 하나."""
     answers = s3_ask.last_answers(conn)
-    out: sp.Tally = {(m, name, wrong): Counter() for name in sorted({p.book.name for q in asked for p in q.parts})
-                     for m in s3_ask.MODELS for wrong in (True, False)}
+    out: Boxes = {}
     for q in asked:
         for m in s3_ask.MODELS:
-            found = answers.get(s3_ask._key(m, sp.messages(q, names)))
+            found = answers.get(s3_ask._key(m, sp.messages(q, names, push)))
             if found is None:
                 continue
             response, error = found
             data = None if error else llm.parse_json(response)[0]
-            for part, box in zip(q.parts, sp.judge(q, data)):
-                out[m, part.book.name, part.wrong][box] += 1
+            out.update({(m, page(part)): box for part, box in zip(q.parts, sp.judge(q, data))})
     return out
 
 
-def cut_answers(conn: sqlite3.Connection, asked: list[sp.PairQuestion], names: list[str]) -> tuple[int, int]:
+def tally(conn: sqlite3.Connection, asked: list[sp.PairQuestion], names: list[str], push: bool = False) -> sp.Tally:
+    out: sp.Tally = {(m, name, wrong): Counter() for name in sorted({p.book.name for q in asked for p in q.parts})
+                     for m in s3_ask.MODELS for wrong in (True, False)}
+    for (m, p), box in judged(conn, asked, names, push).items():
+        out[m, p.name, p.wrong][box] += 1
+    return out
+
+
+def cut_answers(conn: sqlite3.Connection, asked: list[sp.PairQuestion], names: list[str],
+                push: bool = False) -> tuple[int, int]:
     """길이 상한에서 잘린 답의 수와, 다시 물어도 잘려서 장부 2개가 모두 답 없음이 된 질문의 수."""
-    now = {s3_ask._key(a.model, a.messages) for a in asks(asked, names)}
+    now = {s3_ask._key(a.model, a.messages) for a in asks(asked, names, push)}
     cut = sum(s3_ask._key(model, json.loads(prompt)[:2]) in now for model, prompt in conn.execute(
         "SELECT model, prompt FROM llm_calls WHERE parse_error LIKE ?", (llm.TRUNCATED + "%",)))
     lost = sum(key in now and (error or "").startswith(llm.TRUNCATED)
